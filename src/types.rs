@@ -179,6 +179,11 @@ pub enum AudioCommand {
         key: u64,
         ramp: Ramp,
     },
+    /// The beats of a track, which came after it loaded.
+    SetTrackBeats {
+        key: u64,
+        beats: Ends,
+    },
     UpdateCrossfade(CrossfadeSettings),
 }
 

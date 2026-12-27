@@ -522,6 +522,18 @@ impl Engine {
         }
     }
 
+    /// The beats of a loaded track that were not known when it loaded.
+    pub fn set_track_beats(&self, id: &str, beats: &Beats) {
+        let keys: Vec<u64> = lock(&self.shared.keys)
+            .iter()
+            .filter_map(|(key, (track, _))| (track == id).then_some(*key))
+            .collect();
+        for key in keys {
+            let beats = Ends::new(beats);
+            self.command(AudioCommand::SetTrackBeats { key, beats });
+        }
+    }
+
     /// The crossfade length in seconds (0: gapless), whether tracks of one
     /// album crossfade during album playback, MixRamp in place of the length, and
     /// DJ mixing where the beats fit.

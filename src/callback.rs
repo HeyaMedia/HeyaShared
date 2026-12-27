@@ -790,6 +790,21 @@ impl AudioCallbackState {
                     }
                 }
             }
+            AudioCommand::SetTrackBeats { key, beats } => {
+                for id in [DeckId::A, DeckId::B] {
+                    let deck = self.deck_mgr.deck_mut(id);
+                    if deck.loaded
+                        && deck.key() == key
+                        && let Some(meta) = &mut deck.meta
+                    {
+                        meta.beats = Some(beats);
+                        break;
+                    }
+                }
+                if !self.is_crossfading {
+                    self.compute_and_set_schedule();
+                }
+            }
             AudioCommand::SetTrackRamp { key, ramp } => {
                 for id in [DeckId::A, DeckId::B] {
                     let deck = self.deck_mgr.deck_mut(id);

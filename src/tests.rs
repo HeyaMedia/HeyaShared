@@ -386,11 +386,7 @@ fn dj_mixing_lays_beats_on_beats() {
     );
     let rig = Rig::new();
     rig.engine.set_crossfade(0.0, false, true, true);
-    let mut song = level(&a, "a");
-    song.beats = Some(Beats {
-        end: Some(drum_beats(124.0, 0.3, 25.0, 100.0)),
-        ..Default::default()
-    });
+    let song = level(&a, "a");
     let mut next = level(&b, "b");
     next.beats = Some(Beats {
         start: Some(drum_beats(128.0, 0.5, 0.0, 0.5)),
@@ -401,6 +397,12 @@ fn dj_mixing_lays_beats_on_beats() {
     rig.engine.pause();
     rig.engine.queue_next(Some(next));
     rig.until(5.0, |e| e.queued().as_deref() == Some("b"));
+    // The beats of the first song come late.
+    let beats = Beats {
+        end: Some(drum_beats(124.0, 0.3, 25.0, 100.0)),
+        ..Default::default()
+    };
+    rig.engine.set_track_beats("a", &beats);
     rig.engine.resume();
     rig.until(5.0, |e| {
         e.facts()
