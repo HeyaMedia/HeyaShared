@@ -6,6 +6,7 @@ The Rust crates that the parts of [Heya](https://heya.media) share: the [app](ht
 | --- | --- |
 | [`heya-audio`](crates/heya-audio/README.md) | Beats, mixing, equalizer, loudness and a whole player |
 | [`heya-files`](crates/heya-files/README.md) | Folders with media files, on this computer or in an SMB share |
+| [`heya-watch`](crates/heya-watch/README.md) | Which files changed below some folders, once it is quiet |
 
 ## Use a crate
 
