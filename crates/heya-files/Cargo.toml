@@ -6,6 +6,11 @@ edition.workspace = true
 license.workspace = true
 publish = false
 
+[features]
+# For the tests of a program that uses this crate: name it in its
+# dev-dependencies. Files then stay readable when the runtime of one test ends.
+testing = []
+
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

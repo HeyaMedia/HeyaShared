@@ -135,10 +135,10 @@ async fn server() -> Result<&'static Server, Error> {
                     tracing::error!(%error, "media loopback stopped");
                 }
             };
-            #[cfg(not(test))]
+            #[cfg(not(any(test, feature = "testing")))]
             tokio::spawn(served);
             // Each test has a runtime of its own, and the server outlives them.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             std::thread::spawn(move || {
                 tokio::runtime::Builder::new_current_thread()
                     .enable_all()
