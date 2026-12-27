@@ -462,7 +462,7 @@ impl Grid {
 
 /// Made-up drums, in one channel: `first` is the first hit, in seconds.
 #[cfg(test)]
-fn drums(hz: u32, tempo: f64, seconds: usize, first: f64) -> Vec<f32> {
+pub(crate) fn drums(hz: u32, tempo: f64, seconds: usize, first: f64) -> Vec<f32> {
     let beat = 60.0 / tempo;
     let mut mono = vec![0.0f32; hz as usize * seconds];
     let mut noise = 1u32;
