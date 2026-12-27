@@ -5,6 +5,7 @@ The Rust crates that the parts of [Heya](https://heya.media) share: the [app](ht
 | Crate | What it does |
 | --- | --- |
 | [`heya-audio`](crates/heya-audio/README.md) | Beats, mixing, equalizer, loudness and a whole player |
+| [`heya-files`](crates/heya-files/README.md) | Folders with media files, on this computer or in an SMB share |
 
 ## Use a crate
 
@@ -42,4 +43,4 @@ Run `git config core.hooksPath .githooks` once. Then Git looks for secrets, priv
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). `vendor/smb2` is a changed copy of [smb2](https://github.com/vdavid/smb2) under its own MIT or Apache 2.0 license.
