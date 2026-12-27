@@ -396,8 +396,14 @@ impl Place {
         }
         .await;
         if done.is_err() {
-            // Only ever this hidden name, which nobody else has.
-            _ = client.remove_file(&at).await;
+            // Only ever this hidden name, which nobody else has. When the
+            // connection broke, the first call only finds that out.
+            for _ in 0..3 {
+                match client.remove_file(&at).await {
+                    Err(error) if error.kind == smb::Kind::Unreachable => {}
+                    _ => break,
+                }
+            }
         }
         done
     }
