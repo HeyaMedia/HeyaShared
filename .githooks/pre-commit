@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Check what is staged, not the working copy.
+set -euo pipefail
+git diff --cached --check
+scratch=$(mktemp -d)
+trap 'rm -rf "$scratch"' EXIT
+git diff --cached --no-renames --name-only --diff-filter=AMT -z > "$scratch/files"
+[[ -s "$scratch/files" ]] || exit 0
+git checkout-index --prefix="$scratch/tree/" --stdin -z < "$scratch/files"
+scripts/check-tree "$scratch/tree"
+find "$scratch/tree" -name '*.rs' -print0 | while IFS= read -r -d '' file; do
+    rustfmt --edition 2024 --config skip_children=true --check "$file" >/dev/null || {
+        echo "Run cargo fmt: ${file#"$scratch/tree/"}" >&2; exit 1; }
+done

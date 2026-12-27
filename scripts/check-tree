@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Scan the files of a commit for secrets, private files and sound.
+set -euo pipefail
+root=${1:?usage: check-tree DIRECTORY}
+command -v gitleaks >/dev/null || { echo 'Install Gitleaks v8 first.' >&2; exit 1; }
+find "$root" -type f -print0 | while IFS= read -r -d '' file; do
+    name=$(printf '%s' "${file##*/}" | tr '[:upper:]' '[:lower:]')
+    case "$name" in
+        .env|.env.*|*.token|*.pem|*.key|*.p12|*.pfx|*.p8|*.keystore|*.gpg|*.asc|.netrc|id_rsa|id_ed25519)
+            printf 'Refusing a private file: %q\n' "${file#"$root"/}" >&2; exit 1 ;;
+        *.mp3|*.flac|*.m4a|*.aac|*.ogg|*.opus|*.wav|*.aif|*.aiff|*.wma|*.mka|*.ape|*.wv|*.alac)
+            printf 'Refusing a sound file. Tests make their own sound: %q\n' "${file#"$root"/}" >&2; exit 1 ;;
+    esac
+done
+gitleaks dir --redact --no-banner --max-archive-depth 2 "$root"

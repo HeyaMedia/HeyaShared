@@ -31,6 +31,8 @@ cargo test
 cargo clippy --all-targets
 ```
 
+Run `git config core.hooksPath .githooks` once. Then Git looks for secrets, private files and sound files before each commit and push. It needs [Gitleaks](https://github.com/gitleaks/gitleaks) 8.
+
 ## License
 
 [MIT](LICENSE)
