@@ -6,7 +6,7 @@ mod password;
 mod server;
 mod url;
 
-pub use client::{Client, File, Purpose, client, forget, shares};
+pub use client::{Client, File, Purpose, Upload, client, forget, shares};
 pub use password::Password;
 pub use server::Server;
 pub use url::{Location, is_url};
@@ -19,6 +19,12 @@ pub enum Kind {
     /// An open file was replaced or changed on the server. Open it again.
     Changed,
     Denied,
+    /// The name is taken.
+    Taken,
+    Full,
+    /// The two names lie on different disks of the share.
+    OtherDisk,
+    NotEmpty,
     Other,
 }
 
@@ -29,7 +35,12 @@ impl Kind {
             Self::Unreachable => "smb_unreachable",
             Self::Denied => "smb_denied",
             Self::NotFound => "smb_not_found",
-            Self::Changed | Self::Other => "smb_failed",
+            Self::Changed
+            | Self::Taken
+            | Self::Full
+            | Self::OtherDisk
+            | Self::NotEmpty
+            | Self::Other => "smb_failed",
         }
     }
 }
@@ -61,9 +72,13 @@ impl From<smb2::Error> for Error {
     fn from(error: smb2::Error) -> Self {
         use smb2::ErrorKind::*;
         let kind = match error.kind() {
+            _ if error.status().is_some_and(|s| s.0 == 0xC000_00D4) => Kind::OtherDisk,
+            _ if error.status().is_some_and(|s| s.0 == 0xC000_0101) => Kind::NotEmpty,
             NotFound | InvalidName | NotADirectory | IsADirectory => Kind::NotFound,
             AccessDenied | AuthRequired | SigningRequired | GuestSessionRefused => Kind::Denied,
             FileChanged => Kind::Changed,
+            AlreadyExists => Kind::Taken,
+            DiskFull => Kind::Full,
             ConnectionLost | TimedOut | SessionExpired | HostLookupFailed | SharingViolation
             | DfsTargetUnreachable => Kind::Unreachable,
             _ if error.is_retryable() => Kind::Unreachable,

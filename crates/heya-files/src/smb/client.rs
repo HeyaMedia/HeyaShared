@@ -52,7 +52,7 @@ pub fn forget(id: Uuid) {
         .retain(|(server, ..), _| *server != id);
 }
 
-/// One `SmbClient` and its share. Read-only.
+/// One `SmbClient` and its share.
 pub struct Client {
     server: Server,
     purpose: Purpose,
@@ -218,12 +218,25 @@ impl Client {
         F: Fn(Arc<Tree>, Connection) -> Fut,
         Fut: Future<Output = smb2::Result<T>>,
     {
+        self.run_as(true, op).await
+    }
+
+    /// Without `again`, an operation whose answer got lost is not repeated: it
+    /// may have happened.
+    async fn run_as<T, F, Fut>(self: &Arc<Self>, again: bool, op: F) -> Result<T, Error>
+    where
+        F: Fn(Arc<Tree>, Connection) -> Fut,
+        Fut: Future<Output = smb2::Result<T>>,
+    {
         let _hold = Hold::new(self);
         let live = self.live().await?;
         let tree = live.tree.read().await.clone();
         match op(tree.clone(), live.conn.clone()).await {
             Err(error) if error.kind() == ErrorKind::ConnectionLost => {
                 let tree = self.recover(&live, &tree).await?;
+                if !again {
+                    return Err(error.into());
+                }
                 Ok(op(tree, live.conn.clone()).await?)
             }
             result => Ok(result?),
@@ -237,11 +250,22 @@ impl Client {
         F: Fn(Arc<Tree>, Connection, String) -> Fut,
         Fut: Future<Output = smb2::Result<T>>,
     {
+        self.at_as(true, path, op).await
+    }
+
+    async fn at_as<T, F, Fut>(self: &Arc<Self>, again: bool, path: &str, op: F) -> Result<T, Error>
+    where
+        F: Fn(Arc<Tree>, Connection, String) -> Fut,
+        Fut: Future<Output = smb2::Result<T>>,
+    {
         let plain = self.plain.lock().unwrap_or_else(|e| e.into_inner()).clone();
         let mut missing = None;
         for spelling in spellings(path, &plain) {
             let wire = spelling.wire.as_str();
-            match self.run(|tree, conn| op(tree, conn, wire.to_owned())).await {
+            let done = self
+                .run_as(again, |tree, conn| op(tree, conn, wire.to_owned()))
+                .await;
+            match done {
                 Ok(value) => {
                     let mut plain = self.plain.lock().unwrap_or_else(|e| e.into_inner());
                     for (name, as_itself) in spelling.names {
@@ -319,6 +343,75 @@ impl Client {
         Ok((info.total_bytes, info.free_bytes))
     }
 
+    /// `path` for a name that is made now. Its folders keep the form that opened
+    /// them last, and the name itself is stored as it is written.
+    fn fresh(&self, path: &str) -> String {
+        let plain = self.plain.lock().unwrap_or_else(|e| e.into_inner());
+        let mut parts: Vec<String> = Vec::new();
+        let mut so_far = String::new();
+        let names: Vec<&str> = path.split('/').collect();
+        for (n, name) in names.iter().enumerate() {
+            if n > 0 {
+                so_far.push('/');
+            }
+            so_far.push_str(name);
+            let odd = name.ends_with(['.', ' ']);
+            let as_itself = odd && (n + 1 == names.len() || plain.contains(&so_far));
+            parts.push(format!("{name}{}", if as_itself { "\0" } else { "" }));
+        }
+        parts.join("/")
+    }
+
+    /// Give a file another name on this share, without a copy. A taken name is
+    /// refused. After [`Kind::Unreachable`] nobody knows whether it happened.
+    pub async fn rename(self: &Arc<Self>, from: &str, to: &str) -> Result<(), Error> {
+        let (from, to) = (url::path(from)?, self.fresh(&url::path(to)?));
+        self.at_as(false, &from, |tree, mut conn, at| {
+            let to = to.clone();
+            async move { tree.rename(&mut conn, &at, &to).await }
+        })
+        .await
+    }
+
+    /// Make one folder.
+    pub async fn make_folder(self: &Arc<Self>, path: &str) -> Result<(), Error> {
+        let at = &self.fresh(&url::path(path)?);
+        self.run_as(false, |tree, mut conn| async move {
+            tree.create_directory(&mut conn, at).await
+        })
+        .await
+    }
+
+    /// Remove a folder that is empty.
+    pub async fn remove_folder(self: &Arc<Self>, path: &str) -> Result<(), Error> {
+        self.at_as(false, &url::path(path)?, |tree, mut conn, at| async move {
+            tree.delete_directory(&mut conn, &at).await
+        })
+        .await
+    }
+
+    pub async fn remove_file(self: &Arc<Self>, path: &str) -> Result<(), Error> {
+        self.at_as(false, &url::path(path)?, |tree, mut conn, at| async move {
+            tree.delete_file(&mut conn, &at).await
+        })
+        .await
+    }
+
+    /// Begin a file that is not there yet.
+    pub async fn create(self: &Arc<Self>, path: &str) -> Result<Upload, Error> {
+        let hold = Hold::new(self);
+        let at = &self.fresh(&url::path(path)?);
+        let writer = self
+            .run_as(false, |tree, conn| async move {
+                tree.create_file_writer_exclusive(conn, at).await
+            })
+            .await?;
+        Ok(Upload {
+            writer,
+            _hold: hold,
+        })
+    }
+
     pub async fn open(self: &Arc<Self>, path: &str) -> Result<File, Error> {
         let path = url::path(path)?;
         let hold = Hold::new(self);
@@ -379,6 +472,28 @@ fn spellings(path: &str, plain: &HashSet<String>) -> Vec<Spelling> {
             }
         })
         .collect()
+}
+
+/// A file on its way to a share.
+pub struct Upload {
+    writer: smb2::FileWriter,
+    _hold: Hold,
+}
+
+impl Upload {
+    pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        Ok(self.writer.write_chunk(data).await?)
+    }
+
+    /// Wait until the server has every byte on its disk.
+    pub async fn finish(self) -> Result<u64, Error> {
+        Ok(self.writer.finish().await?)
+    }
+
+    /// Give up. The half file stays, for the caller to remove.
+    pub async fn stop(self) {
+        _ = self.writer.abort().await;
+    }
 }
 
 fn entry(path: &str, info: &smb2::FileInfo, file_id: Option<u64>) -> Entry {

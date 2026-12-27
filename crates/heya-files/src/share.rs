@@ -31,6 +31,12 @@ impl From<smb::Error> for Error {
             }
             smb::Kind::Changed => Self::Changed,
             smb::Kind::Denied => Self::Io(io::Error::new(io::ErrorKind::PermissionDenied, error)),
+            smb::Kind::Taken => Self::Io(io::Error::new(io::ErrorKind::AlreadyExists, error)),
+            smb::Kind::Full => Self::Io(io::Error::new(io::ErrorKind::StorageFull, error)),
+            smb::Kind::OtherDisk => Self::Io(io::Error::new(io::ErrorKind::CrossesDevices, error)),
+            smb::Kind::NotEmpty => {
+                Self::Io(io::Error::new(io::ErrorKind::DirectoryNotEmpty, error))
+            }
             smb::Kind::Other => Self::Io(io::Error::other(error)),
         }
     }
@@ -161,7 +167,12 @@ impl Share {
         Ok(())
     }
 
-    fn path(&self, path: &Path) -> Result<String, Error> {
+    #[cfg(unix)]
+    pub(crate) fn client(&self) -> &Arc<Client> {
+        &self.client
+    }
+
+    pub(crate) fn path(&self, path: &Path) -> Result<String, Error> {
         let path = path
             .to_str()
             .ok_or_else(|| Error::Io(io::ErrorKind::InvalidInput.into()))?;

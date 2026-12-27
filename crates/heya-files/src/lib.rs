@@ -10,6 +10,8 @@ mod local;
 mod loopback;
 pub mod mirror;
 mod mount;
+#[cfg(unix)]
+pub mod place;
 mod share;
 pub mod smb;
 pub mod standstill;

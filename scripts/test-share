@@ -1,0 +1,17 @@
+#!/usr/bin/env bash
+# Run the tests of heya-files that write to a share. The share is a container
+# on this computer, holds nothing and is gone afterwards.
+set -euo pipefail
+image=${HEYA_SHARE_IMAGE:-alpine:3.23}
+name=heya-test-share-$$
+trap 'docker rm -f "$name" >/dev/null 2>&1 || true' EXIT
+docker run -d --rm --name "$name" -p 127.0.0.1::445 --entrypoint sh "$image" -c '
+    apk add --no-cache samba >/dev/null
+    adduser -D -H tester; mkdir /share; chown tester /share
+    printf "[global]\nserver min protocol = SMB2\nload printers = no\nmangled names = no\n[media]\npath = /share\nwritable = yes\n" > /etc/samba/smb.conf
+    printf "test\ntest\n" | smbpasswd -a -s tester >/dev/null
+    echo ready; exec smbd --foreground --no-process-group' >/dev/null
+for _ in $(seq 60); do docker logs "$name" 2>&1 | grep -q ready && break; sleep 1; done
+port=$(docker port "$name" 445/tcp | sed 's/.*://' | head -1)
+sleep 1
+HEYA_TEST_SHARE="$port/media/tester/test" cargo test -p heya-files -- --ignored "$@"

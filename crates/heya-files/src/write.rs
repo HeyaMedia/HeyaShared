@@ -406,6 +406,80 @@ pub fn relocate(root: &Path, from: &Path, to: &Path, seen: Seen) -> Result<bool,
     Ok(true)
 }
 
+/// A second name for a file in the same library: both are the file, and it
+/// takes no room twice. `false` when it is not there any more.
+pub fn hardlink(root: &Path, from: &Path, to: &Path, seen: Seen) -> Result<bool, Refused> {
+    let (old, name_old) = match Folder::of(root, from, None) {
+        Err(Refused::Io(error)) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        found => found?,
+    };
+    let name_old = name(name_old)?;
+    let Some(stat) = old.stat(&name_old)? else {
+        return Ok(false);
+    };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG || !seen.is(&stat) {
+        return Err(Refused::Foreign);
+    }
+    let (new, name_new) = Folder::of(root, to, Some(Path::new("")))?;
+    old.link(&name_old, &new, &name(name_new)?)?;
+    new.0.sync_all()?;
+    Ok(true)
+}
+
+/// A large file on its way. It is written under a hidden name beside its place
+/// and gets its own name at the end. Dropped before that, nothing stays.
+pub struct Part {
+    folder: Folder,
+    part: CString,
+    at: CString,
+    file: File,
+    named: bool,
+}
+
+impl Part {
+    /// Missing folders are made.
+    pub fn new(root: &Path, to: &Path) -> Result<Self, Refused> {
+        let (folder, at) = Folder::of(root, to, Some(Path::new("")))?;
+        let at = name(at)?;
+        if folder.stat(&at)?.is_some() {
+            return Err(Refused::Foreign);
+        }
+        let part = name(format!(".heya-{}.part", Uuid::new_v4().simple()).as_ref())?;
+        let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL;
+        let file = folder.open(&part, flags, 0o600)?;
+        Ok(Self {
+            folder,
+            part,
+            at,
+            file,
+            named: false,
+        })
+    }
+
+    /// The open file, to write it and to read it again.
+    pub fn file(&self) -> io::Result<File> {
+        self.file.try_clone()
+    }
+
+    /// Give the file its name, unless another file has it by now.
+    pub fn finish(mut self) -> Result<(), Refused> {
+        Folder::allow(&self.file, self.folder.mode()? & 0o666)?;
+        self.file.sync_all()?;
+        self.folder.shift(&self.part, &self.folder, &self.at)?;
+        self.named = true;
+        self.folder.0.sync_all()?;
+        Ok(())
+    }
+}
+
+impl Drop for Part {
+    fn drop(&mut self) {
+        if !self.named {
+            let _ = self.folder.unlink(&self.part, false);
+        }
+    }
+}
+
 /// Delete a file of somebody else for good, below the folder `trash` only.
 /// `false` when it is not there any more.
 pub fn discard(root: &Path, trash: &Path, path: &Path, seen: Seen) -> Result<bool, Refused> {
