@@ -7,6 +7,9 @@ It has no sound card, no model runtime and no user interface. Whoever uses the c
 | Module | What it does |
 | --- | --- |
 | `beats` | Finds the tempo, the beats and the bars at both ends of a song, to mix the next song in on them |
+| `mix` | Decides where the next song begins on the beats of the present one, or says why it cannot |
+| `blend` | Volume, bass and tempo of both songs while such a mix runs |
+| `change` | How one song follows another, and why, as plain values |
 
 More of the app's audio engine will move here: the mixer, the equalizer and the leveling of loudness.
 

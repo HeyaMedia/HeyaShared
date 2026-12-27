@@ -2,3 +2,6 @@
 //! runtime and no user interface in here: whoever uses it brings those along.
 
 pub mod beats;
+pub mod blend;
+pub mod change;
+pub mod mix;

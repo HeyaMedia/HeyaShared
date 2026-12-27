@@ -49,6 +49,11 @@ pub struct End {
     pub loud_ms: i32,
 }
 
+/// The loudness that a byte of a bar stands for, in dB.
+pub fn db(byte: u8) -> f32 {
+    f32::from(byte) / PARTS + FLOOR
+}
+
 /// The first and the last moment that is less than 9 dB under the song's own level.
 /// `opening` and `ending` are the curves of `song_edges`, a byte for each tenth of a second.
 pub fn loud(opening: &[u8], ending: &[u8], ending_start_ms: i32) -> Option<(i32, i32)> {
