@@ -1,50 +1,42 @@
-# heya-audio
+# HeyaShared
 
-The sound of [Heya](https://heya.media), as one Rust crate. The [app](https://github.com/HeyaMedia/HeyaClient) and the [server](https://github.com/HeyaMedia/HeyaServer) share it, so a mix is the same in both.
+The Rust crates that the parts of [Heya](https://heya.media) share: the [app](https://github.com/HeyaMedia/HeyaClient), the [server](https://github.com/HeyaMedia/HeyaServer) and the metadata service. What two of them need is written once, here.
 
-Without any feature it is the mixing alone: no files, no sound card. It never has a model runtime or a user interface. Whoever uses the crate brings those along.
-
-| Feature | Adds |
+| Crate | What it does |
 | --- | --- |
-| `decode` | Reads files and web addresses with [Symphonia](https://github.com/pdeljanov/Symphonia) (MPL 2.0) |
-| `device` | The whole player: two decks, their threads and the output of macOS, Windows or Linux. Includes `decode` |
-| `he-aac` | HE-AAC with the FDK AAC library of Fraunhofer. **It has [a license of its own](https://android.googlesource.com/platform/external/aac/+/refs/heads/main/NOTICE)** that is not MIT, and it grants no patent rights. Off unless you ask for it |
+| [`heya-audio`](crates/heya-audio/README.md) | Beats, mixing, equalizer, loudness and a whole player |
 
-| Module | What it does |
-| --- | --- |
-| `beats` | Finds the tempo, the beats and the bars at both ends of a song, to mix the next song in on them |
-| `mix` | Decides where the next song begins on the beats of the present one, or says why it cannot |
-| `blend` | Volume, bass and tempo of both songs while such a mix runs |
-| `ramp` | Lets two songs meet where one gets quiet and the other gets loud, as MixRamp does |
-| `callback` | Two decks, all changes of songs, the equalizer and the leveling: fills one buffer after the other |
-| `engine` | The player around it |
+## Use a crate
 
-## Play a song
-
-```sh
-cargo run --release --features device --example play -- song.flac next.flac
-```
-
-## Beats
-
-`beats` needs the two networks of [Beat This!](https://github.com/CPJKU/beat_this) by JKU Linz, for example the ONNX files of [beat-this-rs](https://github.com/danigb/beat-this-rs). Both are under the MIT license. They are not in this repository. Implement the `Networks` trait with a runtime of your choice.
-
-## Use it
-
-The crate is not on crates.io. Name a fixed revision:
+The crates are not on crates.io. Name a fixed revision, and only the features that you need. Cargo builds only the crate that you name:
 
 ```toml
-heya-audio = { git = "https://github.com/HeyaMedia/heya-audio", rev = "…" }
+heya-audio = { git = "https://github.com/HeyaMedia/HeyaShared", rev = "…" }
 ```
 
-It is young, and its interface changes with Heya.
+They are young, and their interfaces change with Heya.
+
+To change a crate and its user together, point the user at your copy. Do not commit these lines:
+
+```toml
+[patch."https://github.com/HeyaMedia/HeyaShared"]
+heya-audio = { path = "../shared/crates/heya-audio" }
+```
+
+Push here first. Then move the revision in the repositories that use the crate.
+
+## Add a crate
+
+Put it in `crates/`, with a README of its own and a line in the table above. Keep heavy dependencies behind features that are off by default. This repository is public: no private names, addresses or titles, also not in tests.
 
 ## Checks
 
 ```sh
-cargo test --features device
-cargo clippy --all-targets --features device -- -D warnings
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
 ```
+
+`heya-audio` needs `-p heya-audio --features device` for all of its tests.
 
 Run `git config core.hooksPath .githooks` once. Then Git looks for secrets, private files and sound files before each commit and push. It needs [Gitleaks](https://github.com/gitleaks/gitleaks) 8.
 

@@ -41,9 +41,9 @@ jobs:
           git archive HEAD | tar -xf - -C "$RUNNER_TEMP/tree"
           scripts/check-tree "$RUNNER_TEMP/tree"
       - run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
-      - run: cargo fmt --check
+      - run: cargo fmt --all --check
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: sudo apt-get update && sudo apt-get install -y libasound2-dev
-      - run: cargo clippy -- -D warnings
-      - run: cargo clippy --all-targets --features device -- -D warnings
-      - run: cargo test --features device
+      - run: cargo clippy --workspace -- -D warnings
+      - run: cargo clippy --workspace --all-targets --features heya-audio/device -- -D warnings
+      - run: cargo test --workspace --features heya-audio/device

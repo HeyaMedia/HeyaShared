@@ -1,0 +1,52 @@
+[package]
+name = "heya-audio"
+version = "0.2.1"
+edition.workspace = true
+license.workspace = true
+description = "Beats, mixing and sound processing, shared by the Heya app and server"
+publish = false
+
+[features]
+# Reads files and web addresses with Symphonia.
+decode = ["dep:ebur128", "dep:rubato", "dep:symphonia", "dep:symphonia-adapter-libopus", "dep:symphonia-common", "dep:ureq"]
+# The whole player: two decks, their threads and the output of the system.
+device = ["decode", "dep:cpal", "dep:libc", "dep:objc2-core-foundation"]
+# HE-AAC with the FDK AAC library of Fraunhofer, which has a license of its own.
+he-aac = ["decode", "dep:fdk-aac"]
+
+[dependencies]
+anyhow = "1"
+crossbeam-channel = "0.5"
+realfft = "3.5.0"
+ebur128 = { version = "0.1.10", optional = true }
+fdk-aac = { version = "0.8.0", optional = true }
+rubato = { version = "5.0.1", optional = true }
+symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["all-meta", "aac", "adpcm", "aiff", "alac", "caf", "flac", "isomp4", "mkv", "mp1", "mp2", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+symphonia-adapter-libopus = { version = "0.3.0", optional = true }
+symphonia-common = { version = "0.6.1", optional = true }
+ureq = { version = "~3.5.2", optional = true, default-features = false, features = ["rustls"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
+cpal = { version = "0.18.2", optional = true }
+
+[target.'cfg(unix)'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-core-foundation = { version = "0.3.2", optional = true, default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+
+# The engine moved here line for line, so that it sounds as before. These are only style.
+[lints.clippy]
+approx_constant = "allow"
+manual_is_multiple_of = "allow"
+needless_range_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+collapsible_if = "allow"
+derivable_impls = "allow"
+len_without_is_empty = "allow"
+new_without_default = "allow"
+unnecessary_unwrap = "allow"
+
+[[example]]
+name = "play"
+required-features = ["device"]
