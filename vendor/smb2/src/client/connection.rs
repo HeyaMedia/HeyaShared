@@ -3235,6 +3235,17 @@ pub(crate) struct SessionPin {
     session_id: SessionId,
 }
 
+/// A connection that is not signed in yet. Dropped as such, it is dead.
+struct HalfBuilt<'a>(Option<&'a Connection>);
+
+impl Drop for HalfBuilt<'_> {
+    fn drop(&mut self) {
+        if let Some(conn) = self.0 {
+            conn.mark_dead();
+        }
+    }
+}
+
 impl Connection {
     /// Create a connection from an existing transport (for testing with mock).
     pub fn from_transport(
@@ -6345,9 +6356,15 @@ impl Connection {
     /// One attempt: fresh socket, wiped state, new session.
     async fn revive_once(&self, reviver: &Arc<dyn SessionReviver>) -> Result<()> {
         let (sender, receiver) = reviver.dial().await?;
+        // From here to the end of the sign-in the connection counts as alive
+        // but has no session. A caller that is dropped in between would leave
+        // it like that, and nobody would dial again.
+        let mut half = HalfBuilt(Some(self));
         self.install_transport(sender, receiver);
         let mut conn = self.clone();
-        reviver.reauthenticate(&mut conn).await
+        reviver.reauthenticate(&mut conn).await?;
+        half.0 = None;
+        Ok(())
     }
 
     /// Swap in a fresh transport and erase every trace of the dead session.

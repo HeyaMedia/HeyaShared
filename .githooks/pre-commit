@@ -8,6 +8,8 @@ git diff --cached --no-renames --name-only --diff-filter=AMT -z > "$scratch/file
 [[ -s "$scratch/files" ]] || exit 0
 git checkout-index --prefix="$scratch/tree/" --stdin -z < "$scratch/files"
 scripts/check-tree "$scratch/tree"
+# A folder may say how it is formatted, such as a vendored copy.
+git ls-files -z -- '*rustfmt.toml' | git checkout-index --prefix="$scratch/tree/" --stdin -z -f
 find "$scratch/tree" -name '*.rs' -print0 | while IFS= read -r -d '' file; do
     rustfmt --edition 2024 --config skip_children=true --check "$file" >/dev/null || {
         echo "Run cargo fmt: ${file#"$scratch/tree/"}" >&2; exit 1; }

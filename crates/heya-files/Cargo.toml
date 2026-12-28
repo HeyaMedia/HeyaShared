@@ -22,7 +22,7 @@ percent-encoding = "2"
 rand_core = { version = "0.6", features = ["getrandom"] }
 serde = "1"
 sha2 = "0.11"
-# A copy with one change, see vendor/smb2/HEYA.md.
+# A copy with two changes, see vendor/smb2/HEYA.md.
 smb2 = { path = "../../vendor/smb2", version = "=0.44.0" }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt", "io"] }

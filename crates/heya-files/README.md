@@ -12,7 +12,7 @@ Folders with media files, on this computer or in an SMB share.
 
 The crate knows no database. What a scan saved comes in through `mirror::Book`, `mirror::Prepare` and `Share::reconcile_device`.
 
-`vendor/smb2` is a copy of the SMB client with one change. See its `HEYA.md`.
+`vendor/smb2` is a copy of the SMB client with two changes. See its `HEYA.md`.
 
 ## Tests
 
