@@ -10,7 +10,10 @@ use plist::{Dictionary, Value};
 use std::{
     collections::VecDeque,
     net::{IpAddr, SocketAddr},
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
@@ -22,8 +25,10 @@ use tokio::{
 pub const RATE: u32 = 44_100;
 /// Frames in one packet.
 pub const FRAMES: usize = 352;
-/// From leaving here to being heard. A speaker adds a quarter of a second.
+/// From leaving here to the time that a speaker is told for it.
 const AHEAD: u32 = 77_175;
+/// Every speaker plays a quarter of a second after the time that it is told.
+const LATER: u32 = 11_025;
 /// So many sent packets can be sent once more, about four seconds.
 const KEPT: usize = 512;
 const SECOND: i64 = 1_000_000_000;
@@ -60,10 +65,12 @@ struct Shared {
     /// None while nothing plays.
     playing: Mutex<Option<(Anchor, u32, bool)>>,
     sent: Mutex<VecDeque<(u16, Vec<u8>)>>,
+    /// The next frame to be sent.
+    frame: AtomicU32,
 }
 
 pub struct Sender {
-    control: Control,
+    remote: Remote,
     shared: Arc<Shared>,
     data: UdpSocket,
     cipher: ChaCha20Poly1305,
@@ -72,8 +79,18 @@ pub struct Sender {
     frame: u32,
     count: u64,
     anchor: Option<Anchor>,
-    device: String,
     tasks: Vec<JoinHandle<()>>,
+}
+
+/// What steers a speaker. It waits for answers, so it does not belong where the
+/// sound is sent.
+#[derive(Clone)]
+pub struct Remote {
+    control: Arc<tokio::sync::Mutex<Control>>,
+    shared: Arc<Shared>,
+    speaker: IpAddr,
+    /// How loud the speaker says that it begins.
+    first: Option<f32>,
 }
 
 impl Drop for Sender {
@@ -101,7 +118,9 @@ impl Sender {
         let device = mac.map(|b| format!("{b:02X}")).join(":");
         let mut control = Control::open(speaker.address, rand::random(), &device).await?;
         // Some speakers want to be asked who they are before anything else.
-        control.ask("GET", Some("/info"), "", None).await?;
+        let about = control.ask("GET", Some("/info"), "", None).await?.body;
+        let about = Value::from_reader(std::io::Cursor::new(about)).ok();
+        let first = about.and_then(|about| about.as_dictionary()?.get("initialVolume")?.as_real());
         let key = control.pair().await?;
         let (own, ip) = (control.own()?.ip(), speaker.address.ip());
         let peer = Value::Dictionary(dictionary(vec![
@@ -155,7 +174,7 @@ impl Sender {
             ("sr", RATE.into()),
             ("spf", (FRAMES as u32).into()),
             ("isMedia", true.into()),
-            ("latencyMin", 11025.into()),
+            ("latencyMin", LATER.into()),
             ("latencyMax", 88200.into()),
             ("supportsDynamicStreamID", false.into()),
             ("streamConnectionID", rand::random::<u32>().into()),
@@ -182,24 +201,31 @@ impl Sender {
             .ask("SETPEERS", None, "", Some(("/peer-list-changed", &list)))
             .await?;
         control.must("RECORD", None, "", None).await?;
+        let frame = rand::random();
         let shared = Arc::new(Shared {
             clock: Mutex::new(clock),
             playing: Mutex::new(None),
             sent: Mutex::default(),
+            frame: AtomicU32::new(frame),
         });
         tasks.push(tokio::spawn(mark(marks.clone(), marks_to, shared.clone())));
         tasks.push(tokio::spawn(again(marks, marks_to.ip(), shared.clone())));
+        let remote = Remote {
+            control: Arc::new(tokio::sync::Mutex::new(control)),
+            shared: shared.clone(),
+            speaker: ip,
+            first: first.map(|level| share(level as f32)),
+        };
         Ok(Self {
-            control,
+            remote,
             shared,
             data,
             cipher: cipher(&secret),
             ssrc: rand::random(),
             sequence: rand::random(),
-            frame: rand::random(),
+            frame,
             count: 0,
             anchor: None,
-            device,
             tasks,
         })
     }
@@ -258,8 +284,18 @@ impl Sender {
         }
         self.sequence = self.sequence.wrapping_add(1);
         self.frame = self.frame.wrapping_add(FRAMES as u32);
+        self.shared.frame.store(self.frame, Ordering::Relaxed);
         self.count += 1;
         Ok(())
+    }
+
+    /// How late the next packet is. A speaker drops what is much too late.
+    pub fn late(&self) -> Duration {
+        let Some(anchor) = self.anchor else {
+            return Duration::ZERO;
+        };
+        let now = self.shared.clock.lock().unwrap().now();
+        Duration::from_nanos((now - anchor.leaves(self.frame)).max(0) as u64)
     }
 
     /// How long until the last sound that was sent is heard.
@@ -268,7 +304,7 @@ impl Sender {
             return Duration::ZERO;
         };
         let now = self.shared.clock.lock().unwrap().now();
-        let end = anchor.leaves(self.frame) + i64::from(AHEAD) * SECOND / i64::from(RATE);
+        let end = anchor.leaves(self.frame) + i64::from(AHEAD + LATER) * SECOND / i64::from(RATE);
         Duration::from_nanos((end - now).max(0) as u64)
     }
 
@@ -279,12 +315,46 @@ impl Sender {
         *self.shared.playing.lock().unwrap() = None;
         self.anchor = None;
         self.shared.sent.lock().unwrap().clear();
-        self.control.must("FLUSH", None, &info, None).await?;
+        let mut control = self.remote.control.lock().await;
+        control.must("FLUSH", None, &info, None).await?;
         Ok(())
     }
 
+    /// Steers the speaker while this sends.
+    pub fn remote(&self) -> Remote {
+        self.remote.clone()
+    }
+
+    pub async fn close(self) -> Result<()> {
+        let mut body = Vec::new();
+        Value::Dictionary(Dictionary::new()).to_writer_binary(&mut body)?;
+        let mut control = self.remote.control.lock().await;
+        control
+            .ask("TEARDOWN", None, "", Some((PLIST, &body)))
+            .await?;
+        Ok(())
+    }
+}
+
+/// A level in decibels as a share from 0 to 1.
+fn share(level: f32) -> f32 {
+    ((level + 30.0) / 30.0).clamp(0.0, 1.0)
+}
+
+impl Remote {
+    /// How loud the speaker is, from 0 to 1. Not every one says it.
+    pub async fn loudness(&self) -> Option<f32> {
+        let body = Some(("text/parameters", &b"volume\r\n"[..]));
+        let mut control = self.control.lock().await;
+        let reply = control.ask("GET_PARAMETER", None, "", body).await.ok()?;
+        let text = String::from_utf8(reply.body).ok()?;
+        let level = text.trim().strip_prefix("volume:");
+        let level = level.and_then(|level| level.trim().parse().ok());
+        level.map(share).or(self.first)
+    }
+
     /// From 0 to 1.
-    pub async fn volume(&mut self, volume: f32) -> Result<()> {
+    pub async fn volume(&self, volume: f32) -> Result<()> {
         let level = if volume <= 0.0 {
             -144.0
         } else {
@@ -294,7 +364,7 @@ impl Sender {
         self.set("text/parameters", body.as_bytes()).await
     }
 
-    pub async fn song(&mut self, song: &Song) -> Result<()> {
+    pub async fn song(&self, song: &Song) -> Result<()> {
         let mut inner = Vec::new();
         for (name, value) in [
             (b"minm", &song.title),
@@ -309,48 +379,48 @@ impl Sender {
     }
 
     /// A picture as JPEG or PNG.
-    pub async fn picture(&mut self, kind: &str, bytes: &[u8]) -> Result<()> {
+    pub async fn picture(&self, kind: &str, bytes: &[u8]) -> Result<()> {
         self.set(kind, bytes).await
     }
 
     /// Where the song stands. The next frame to be sent is at `position`.
-    pub async fn progress(&mut self, position: Duration, length: Duration) -> Result<()> {
+    pub async fn progress(&self, position: Duration, length: Duration) -> Result<()> {
         let frames = |time: Duration| (time.as_secs_f64() * f64::from(RATE)) as u64 as u32;
-        let start = self.frame.wrapping_sub(frames(position));
+        let next = self.shared.frame.load(Ordering::Relaxed);
+        let start = next.wrapping_sub(frames(position));
         let end = start.wrapping_add(frames(length));
-        let body = format!("progress: {start}/{}/{end}\r\n", self.frame);
+        let body = format!("progress: {start}/{next}/{end}\r\n");
         self.set("text/parameters", body.as_bytes()).await
     }
 
     /// What a speaker cannot show or set it may refuse.
-    async fn set(&mut self, kind: &str, body: &[u8]) -> Result<()> {
-        let info = format!("RTP-Info: rtptime={}\r\n", self.frame);
-        let body = Some((kind, body));
-        self.control.ask("SET_PARAMETER", None, &info, body).await?;
-        Ok(())
-    }
-
-    /// A speaker lets go when it hears nothing for some time. Say every two
-    /// seconds that we are here. A failure means that it is gone.
-    pub async fn alive(&mut self) -> Result<()> {
-        self.control
-            .ask("POST", Some("/feedback"), "", None)
+    async fn set(&self, kind: &str, body: &[u8]) -> Result<()> {
+        let next = self.shared.frame.load(Ordering::Relaxed);
+        let info = format!("RTP-Info: rtptime={next}\r\n");
+        let mut control = self.control.lock().await;
+        control
+            .ask("SET_PARAMETER", None, &info, Some((kind, body)))
             .await?;
         Ok(())
     }
 
-    /// The name that we have at the speaker.
-    pub fn device(&self) -> &str {
-        &self.device
-    }
-
-    pub async fn close(mut self) -> Result<()> {
-        let mut body = Vec::new();
-        Value::Dictionary(Dictionary::new()).to_writer_binary(&mut body)?;
-        self.control
-            .ask("TEARDOWN", None, "", Some((PLIST, &body)))
-            .await?;
-        Ok(())
+    /// Keep the speaker and its clock at `helper`, until the speaker is gone.
+    /// One that hears nothing for some time lets go.
+    pub async fn keep(&self, helper: SocketAddr) -> anyhow::Error {
+        for tick in 0u64.. {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            // While the helper starts anew, the time goes on as before.
+            if tick % 4 == 3
+                && let Ok(clock) = Clock::ask(helper, &[self.speaker]).await
+            {
+                *self.shared.clock.lock().unwrap() = clock;
+            }
+            let mut control = self.control.lock().await;
+            if let Err(error) = control.ask("POST", Some("/feedback"), "", None).await {
+                return error;
+            }
+        }
+        unreachable!("the ticks have no end")
     }
 }
 
@@ -502,5 +572,10 @@ mod tests {
             sent: 5,
         };
         assert_eq!(anchor.leaves(RATE.wrapping_sub(11)), 5 + SECOND);
+    }
+
+    #[test]
+    fn decibels_become_a_share() {
+        assert_eq!([-144.0, -30.0, -15.0, 0.0].map(share), [0.0, 0.0, 0.5, 1.0]);
     }
 }

@@ -33,6 +33,26 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
+/// The speaker ended the connection, mostly because somebody else plays on it.
+#[derive(Debug)]
+pub struct Closed;
+
+impl fmt::Display for Closed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("the speaker closed the connection")
+    }
+}
+
+impl std::error::Error for Closed {}
+
+fn ended(error: std::io::Error) -> anyhow::Error {
+    use std::io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
+    match error.kind() {
+        BrokenPipe | ConnectionReset | UnexpectedEof => Closed.into(),
+        _ => error.into(),
+    }
+}
+
 pub struct Reply {
     pub status: u16,
     pub body: Vec<u8>,
@@ -103,7 +123,7 @@ impl Control {
             data = write.close(&data)?;
         }
         let answer = async {
-            self.stream.write_all(&data).await?;
+            self.stream.write_all(&data).await.map_err(ended)?;
             self.read().await
         };
         timeout(WAIT, answer)
@@ -147,8 +167,8 @@ impl Control {
                 return Ok(reply);
             }
             let mut buffer = [0; 8192];
-            let length = self.stream.read(&mut buffer).await?;
-            ensure!(length > 0, "the speaker closed the connection");
+            let length = self.stream.read(&mut buffer).await.map_err(ended)?;
+            ensure!(length > 0, Closed);
             match &mut self.lines {
                 Some((_, read)) => {
                     self.wire.extend(&buffer[..length]);

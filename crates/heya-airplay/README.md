@@ -26,3 +26,5 @@ cargo run -p heya-airplay --example tone -- 127.0.0.1:3073 192.0.2.10:7000
 ```
 
 It was tried with two receivers of Shairport Sync 5 that write to a file: no packet lost, and the ticks exactly one second apart. It has not played on a bought speaker yet.
+
+The feature `testing` has a stand-in for a speaker with its clock. It runs on this computer and keeps what it would have played.

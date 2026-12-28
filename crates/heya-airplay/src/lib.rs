@@ -9,7 +9,9 @@ pub mod clock;
 mod pair;
 mod rtsp;
 mod sound;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 
 pub use clock::Clock;
-pub use rtsp::Refused;
-pub use sound::{FRAMES, RATE, Sender, Song, Speaker};
+pub use rtsp::{Closed, Refused};
+pub use sound::{FRAMES, RATE, Remote, Sender, Song, Speaker};

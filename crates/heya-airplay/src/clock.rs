@@ -156,7 +156,7 @@ fn delay_answer(identity: &[u8; 8], request: &[u8], at: i64) -> Option<Vec<u8>> 
 
 /// The speakers to serve, and when each was named last.
 #[derive(Default)]
-struct Speakers(Mutex<HashMap<Ipv4Addr, Instant>>);
+pub(crate) struct Speakers(Mutex<HashMap<Ipv4Addr, Instant>>);
 
 impl Speakers {
     fn name(&self, list: &[u8]) {
@@ -268,7 +268,7 @@ async fn measure(
     }
 }
 
-async fn answer(
+pub(crate) async fn answer(
     asked: &UdpSocket,
     identity: &[u8; 8],
     speakers: &Speakers,

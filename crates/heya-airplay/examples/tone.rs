@@ -24,8 +24,11 @@ async fn main() -> anyhow::Result<()> {
     let clock = Clock::ask(helper, &ips).await?;
     let mut senders = Vec::new();
     for address in speakers {
-        let mut sender = Sender::connect(Speaker { address }, clock, "Heya").await?;
-        sender.volume(1.0).await?;
+        let sender = Sender::connect(Speaker { address }, clock, "Heya").await?;
+        let remote = sender.remote();
+        println!("{address} is at {:?}", remote.loudness().await);
+        remote.volume(1.0).await?;
+        tokio::spawn(async move { println!("{address}: {}", remote.keep(helper).await) });
         println!("{address} is ready");
         senders.push(sender);
     }
@@ -36,14 +39,15 @@ async fn main() -> anyhow::Result<()> {
         let start = clock.now() + 200_000_000;
         for sender in &mut senders {
             sender.set_clock(clock);
-            sender
+            let remote = sender.remote();
+            remote
                 .song(&Song {
                     title: format!("Round {round}"),
                     artist: "The Paper Boats".into(),
                     album: "Evening Tide".into(),
                 })
                 .await?;
-            sender
+            remote
                 .progress(Duration::ZERO, Duration::from_secs(5))
                 .await?;
             sender.begin(start);
@@ -52,11 +56,6 @@ async fn main() -> anyhow::Result<()> {
             let part = frames(n * FRAMES as u32);
             for sender in &mut senders {
                 sender.send(&part).await?;
-            }
-            if n % 250 == 0 {
-                for sender in &mut senders {
-                    sender.alive().await?;
-                }
             }
         }
         tokio::time::sleep(senders[0].left()).await;

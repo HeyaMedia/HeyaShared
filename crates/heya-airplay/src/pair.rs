@@ -145,6 +145,30 @@ impl Agreed {
     }
 }
 
+/// The speaker's half, for tests: its public key and the key of both.
+#[cfg(any(test, feature = "testing"))]
+pub fn speaker(salt: &[u8], secret: [u8; 32], ours: &[u8]) -> (Vec<u8>, [u8; 64]) {
+    let n = BigUint::parse_bytes(PRIME.as_bytes(), 16).expect("a number");
+    let g = BigUint::from(5u8);
+    let inner = hash(&[USER.as_bytes(), b":", CODE.as_bytes()]);
+    let x = BigUint::from_bytes_be(&hash(&[salt, &inner]));
+    let v = g.modpow(&x, &n);
+    let k = BigUint::from_bytes_be(&hash(&[&padded(&n), &padded(&g)]));
+    let b = BigUint::from_bytes_be(&secret);
+    let public = (k * &v + g.modpow(&b, &n)) % &n;
+    let ours = BigUint::from_bytes_be(ours);
+    let u = BigUint::from_bytes_be(&hash(&[&padded(&ours), &padded(&public)]));
+    let shared = (ours * v.modpow(&u, &n)).modpow(&b, &n);
+    (padded(&public), hash(&[&shared.to_bytes_be()]))
+}
+
+/// What the speaker answers to this proof.
+#[cfg(any(test, feature = "testing"))]
+pub fn answer(ours: &[u8], proof: &[u8], key: &[u8; 64]) -> [u8; 64] {
+    let ours = BigUint::from_bytes_be(ours).to_bytes_be();
+    hash(&[&ours, proof, key])
+}
+
 /// One direction of an encrypted connection.
 pub struct Line {
     cipher: ChaCha20Poly1305,
@@ -237,18 +261,11 @@ mod tests {
     #[test]
     fn both_sides_agree_on_a_key() {
         let ours = Exchange::new([5; 32]);
-        let (n, g) = (&ours.prime, BigUint::from(5u8));
-        let salt = [9; 16];
-        let inner = hash(&[b"Pair-Setup:3939"]);
-        let x = BigUint::from_bytes_be(&hash(&[&salt, &inner]));
-        let v = g.modpow(&x, n);
-        let k = BigUint::from_bytes_be(&hash(&[&padded(n), &padded(&g)]));
-        let b = BigUint::from_bytes_be(&[6; 32]);
-        let public = (k * &v + g.modpow(&b, n)) % n;
-        let agreed = ours.agree(&salt, &padded(&public)).unwrap();
-        let u = BigUint::from_bytes_be(&hash(&[&ours.public(), &padded(&public)]));
-        let shared = (&ours.public * v.modpow(&u, n)).modpow(&b, n);
-        assert_eq!(agreed.key, hash(&[&shared.to_bytes_be()]));
+        let (public, key) = speaker(&[9; 16], [6; 32], &ours.public());
+        let agreed = ours.agree(&[9; 16], &public).unwrap();
+        assert_eq!(agreed.key, key);
+        let expected = answer(&ours.public(), &agreed.proof, &key);
+        assert_eq!(agreed.expected, expected);
         assert!(agreed.check(&agreed.expected).is_ok());
         assert!(agreed.check(&[0; 64]).is_err() && agreed.check(&[]).is_err());
     }
