@@ -1,5 +1,5 @@
 //! What FFmpeg and the tags say about a media file.
-use std::{future::Future, process::Stdio, time::Duration};
+use std::{future::Future, path::Path, process::Stdio, time::Duration};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -202,6 +202,33 @@ pub async fn verify(tools: &impl Tools, input: &MediaInput) -> Result<bool> {
     Ok(decoded.context("run ffmpeg from PATH")?.is_some())
 }
 
+/// Whether a file of this name can hold its video in many blocks, as MP4 does.
+fn blocks(path: &Path) -> bool {
+    path.extension().and_then(|e| e.to_str()).is_some_and(|e| {
+        ["mp4", "m4v", "mov", "m4a", "m4b"]
+            .iter()
+            .any(|known| e.eq_ignore_ascii_case(known))
+    })
+}
+
+/// FFprobe goes to every block of an MP4, which can be more than a thousand.
+/// Over a network that takes longer than `budget`. The second question stops at
+/// the index. It comes second because it can miss the length of a file that has
+/// no index for the whole.
+async fn patient(
+    tools: &impl Tools,
+    ask: impl Fn(bool) -> Command,
+    blocks: bool,
+    budget: Duration,
+) -> Result<Option<Vec<u8>>> {
+    match output(tools, ask(false), 4 << 20, budget).await {
+        Err(why) if blocks && why.is::<tokio::time::error::Elapsed>() => {
+            output(tools, ask(true), 4 << 20, budget).await
+        }
+        other => other,
+    }
+}
+
 /// Streams, chapters and tags, or an `error`. The names are those of FFprobe.
 pub async fn read(tools: &impl Tools, file: &File) -> Result<Value> {
     if file.size() < 16 {
@@ -213,25 +240,22 @@ pub async fn read(tools: &impl Tools, file: &File) -> Result<Value> {
         .and_then(|s| s.to_str())
         .is_some_and(|ext| crate::files::audio_extension(&ext.to_ascii_lowercase()));
     let input = file.input().await?;
-    let mut command = tools.command("ffprobe");
-    command
-        .args([
-            "-v",
-            "error",
-            "-protocol_whitelist",
-            input.protocols(),
-            "-format_whitelist",
-            FORMATS,
-            "-show_entries",
-            &fields(audio),
-            "-of",
-            "json",
-            "-i",
-        ])
-        .arg(&input);
+    let ask = |quick: bool| {
+        let mut command = tools.command("ffprobe");
+        command.args(["-v", "error", "-protocol_whitelist", input.protocols()]);
+        if quick {
+            command.args(["-fflags", "+ignidx"]);
+        }
+        command
+            .args(["-format_whitelist", FORMATS, "-show_entries"])
+            .arg(fields(audio))
+            .args(["-of", "json", "-i"])
+            .arg(&input);
+        command
+    };
     // A missing program is `NotFound` too. Keep it apart from a missing file,
     // which reads as a source that changed.
-    let output = output(tools, command, 4 << 20, SHORT).await;
+    let output = patient(tools, ask, blocks(file.target()), SHORT).await;
     input.reached()?;
     let Some(output) = output.map_err(|error| anyhow::anyhow!("run ffprobe from PATH: {error}"))?
     else {
@@ -337,6 +361,16 @@ mod run_tests {
         let mut command = AtOnce.command("sh");
         command.args(["-c", script]);
         command
+    }
+
+    #[tokio::test]
+    async fn a_file_of_many_blocks_is_asked_again_without_them() {
+        let ask = |quick| shell(if quick { "printf quick" } else { "sleep 20" });
+        let budget = Duration::from_millis(200);
+        let read = patient(&AtOnce, ask, true, budget).await.unwrap();
+        assert_eq!(read.unwrap(), b"quick");
+        assert!(patient(&AtOnce, ask, false, budget).await.is_err());
+        assert!(blocks(Path::new("a/One.MP4")) && !blocks(Path::new("a/One.mkv")));
     }
 
     #[tokio::test]
