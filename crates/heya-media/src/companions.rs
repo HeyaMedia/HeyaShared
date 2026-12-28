@@ -120,7 +120,17 @@ impl<'a> Index<'a> {
                 if let Some((name, _)) = key.rsplit_once('-').filter(|(_, s)| {
                     matches!(
                         *s,
-                        "poster" | "thumb" | "fanart" | "backdrop" | "logo" | "cover"
+                        "poster"
+                            | "thumb"
+                            | "fanart"
+                            | "backdrop"
+                            | "logo"
+                            | "cover"
+                            | "banner"
+                            | "clearart"
+                            | "clearlogo"
+                            | "cutout"
+                            | "landscape"
                     ) && asset != Some("season_poster")
                 }) {
                     self.by_stem.entry(join(dir, name)).or_default()

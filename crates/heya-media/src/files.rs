@@ -69,19 +69,27 @@ pub fn extra(path: &Path) -> Option<&'static str> {
     .find(|suffix| stem.ends_with(&format!("-{suffix}")))
 }
 
+/// The names that Kodi gives its kinds of picture, alone or after the name of
+/// the film, and some older ones.
 fn artwork(stem: &str) -> Option<&'static str> {
     Some(match stem {
         "poster" | "folder" | "cover" | "primary" => "poster",
         "banner" => "banner",
         "clearart" | "art" => "art",
+        "cutout" => "cutout",
         "cdart" | "disc" | "discart" => "disc",
         "clearlogo" | "logo" => "logo",
         "landscape" | "thumb" => "thumb",
         _ if stem.starts_with("season") && stem.ends_with("-poster") => "season_poster",
-        _ if stem.ends_with("-thumb") => "thumb",
+        // The other pictures of a season belong to no kind of the series.
+        _ if stem.starts_with("season") && stem.ends_with("-banner") => return None,
+        _ if stem.ends_with("-banner") => "banner",
+        _ if stem.ends_with("-clearart") => "art",
+        _ if stem.ends_with("-cutout") => "cutout",
+        _ if stem.ends_with("-thumb") || stem.ends_with("-landscape") => "thumb",
         _ if stem.ends_with("-poster") || stem.ends_with("-cover") => "poster",
         _ if stem.ends_with("-fanart") || stem.ends_with("-backdrop") => "backdrop",
-        _ if stem.ends_with("-logo") => "logo",
+        _ if stem.ends_with("-logo") || stem.ends_with("-clearlogo") => "logo",
         _ if matches!(
             stem.trim_end_matches(|c: char| c.is_ascii_digit())
                 .trim_end_matches(['-', '_']),
@@ -215,6 +223,26 @@ mod tests {
                 Kind::Tv,
                 "season01-poster.JPG",
                 Some(("artwork", Some("season_poster"))),
+            ),
+            (
+                Kind::Music,
+                "Paper Boats/cutout.png",
+                Some(("artwork", Some("cutout"))),
+            ),
+            (
+                Kind::Movies,
+                "Film (2006)-clearart.png",
+                Some(("artwork", Some("art"))),
+            ),
+            (
+                Kind::Movies,
+                "Film (2006)-clearlogo.png",
+                Some(("artwork", Some("logo"))),
+            ),
+            (
+                Kind::Tv,
+                "season01-banner.jpg",
+                Some(("artwork", Some("adjacent"))),
             ),
             (Kind::Books, "Volume 1.CBZ", Some(("primary", None))),
             (Kind::Music, "copy.flac.part", None),
