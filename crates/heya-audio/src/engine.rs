@@ -958,6 +958,7 @@ impl Worker {
             preload_revision: None,
         };
         let finished = decoder.finished;
+        prepare_pcm_ring(&mut initial, self.rate);
         let (seek_tx, seek_rx) = bounded(4);
         let produced = start_ms * u64::from(self.rate) / 1000 + (initial.len() / 2) as u64;
         // A short track can finish decoding before the first callback.
@@ -1019,6 +1020,19 @@ impl Worker {
             load_id,
             generation,
         ))
+    }
+}
+
+/// The decoder makes and touches the ring before the device can see it.
+pub(super) fn prepare_pcm_ring(samples: &mut Vec<f32>, rate: u32) {
+    // In addition to the decode-ahead window, allow three seconds behind
+    // the playhead and a batch that was sent before the decoder paused.
+    let capacity = rate as usize * (AHEAD_SECONDS as usize + 4) * 2;
+    let used = samples.len();
+    if used < capacity {
+        samples.reserve_exact(capacity - used);
+        samples.resize(capacity, 0.0);
+        samples.truncate(used);
     }
 }
 

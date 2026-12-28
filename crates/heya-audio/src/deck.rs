@@ -3,6 +3,8 @@
 
 use std::collections::VecDeque;
 
+use crossbeam_channel::{Receiver, Sender};
+
 use super::blend::Blend;
 use super::crossfade::GainCurve;
 use super::envelope::PlaybackEnvelope;
@@ -60,6 +62,16 @@ impl FadeCurve {
     }
 }
 
+pub(super) const PCM_RECLAIM_CAPACITY: usize = 24;
+
+/// The output owner drops this storage after the callback returns.
+#[derive(Default)]
+pub(super) struct RetiredPcm {
+    pub ring: VecDeque<f32>,
+    pub batch: Option<SampleBatch>,
+    pub receiver: Option<Receiver<SampleBatch>>,
+}
+
 #[derive(Debug)]
 pub struct DeckState {
     pub playback_id: u64,
@@ -88,7 +100,9 @@ pub struct DeckState {
     pub sample_offset: usize,
     pub generation: u64,
     pub seek_tx: Option<crossbeam_channel::Sender<SeekRequest>>,
-    pub batches: Option<crossbeam_channel::Receiver<SampleBatch>>,
+    pub batches: Option<Receiver<SampleBatch>>,
+    pub(super) partial_batch: Option<(SampleBatch, usize)>,
+    pub(super) retire: Option<Sender<RetiredPcm>>,
     /// Dropped with the track, which ends its decoder's wait for the server.
     pub held: Option<std::sync::Arc<()>>,
 }
@@ -125,6 +139,8 @@ impl DeckState {
             generation: 0,
             seek_tx: None,
             batches: None,
+            partial_batch: None,
+            retire: None,
             held: None,
         }
     }
@@ -156,12 +172,36 @@ impl DeckState {
     }
 
     pub fn reset(&mut self) {
+        let old = RetiredPcm {
+            ring: std::mem::take(&mut self.samples),
+            batch: self.partial_batch.take().map(|(batch, _)| batch),
+            receiver: self.batches.take(),
+        };
+        self.recycle(old);
         let rate = self.sample_rate;
         let mut stretch = std::mem::take(&mut self.stretch);
+        let retire = self.retire.take();
         stretch.clear();
         *self = Self::new();
         self.stretch = stretch;
         self.sample_rate = rate;
+        self.retire = retire;
+    }
+
+    pub(super) fn can_recycle(&self) -> bool {
+        // Leave room for deck resets at a fade or other transition, including
+        // when the output owner has not had a turn since the last block.
+        self.retire
+            .as_ref()
+            .is_none_or(|queue| queue.len() < PCM_RECLAIM_CAPACITY - 6)
+    }
+
+    pub(super) fn recycle(&self, pcm: RetiredPcm) {
+        if let Some(queue) = &self.retire
+            && (pcm.ring.capacity() > 0 || pcm.batch.is_some() || pcm.receiver.is_some())
+        {
+            let _ = queue.try_send(pcm);
+        }
     }
 
     pub fn position_ms(&self) -> u64 {
@@ -216,6 +256,7 @@ impl DeckState {
             return;
         }
         let remove = ((self.position - second * 2) / second) * second;
+        // A prefix drain advances the ring head without moving its remaining PCM.
         self.samples.drain(..remove);
         self.sample_offset += remove;
         self.position -= remove;

@@ -105,6 +105,7 @@ pub enum TrackEndReason {
 }
 
 /// A decoder's batch of PCM at the mixing rate, for one deck.
+#[derive(Debug)]
 pub struct SampleBatch {
     pub key: u64,
     pub generation: u64,

@@ -54,18 +54,22 @@ mod device {
     use std::{
         sync::{
             Arc, Mutex,
-            atomic::{AtomicBool, AtomicU8, Ordering},
+            atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
         },
         time::{Duration, Instant},
     };
 
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::{
-        Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig, SupportedStreamConfig,
+        BufferSize, Device, FromSample, SampleFormat, SizedSample, Stream, StreamConfig,
+        SupportedBufferSize, SupportedStreamConfig,
     };
 
     use super::OutputDevice;
-    use crate::callback::{AudioCallbackState, SharedAtomics};
+    use crate::callback::{
+        AudioCallbackState, RENDERED_CROSSFADE, RENDERED_TEMPO_CHANGE, SharedAtomics,
+    };
+    use crate::deck::PCM_RECLAIM_CAPACITY;
     use crate::device_rate::DeviceRate;
 
     /// Stereo frames rendered per callback chunk.
@@ -83,6 +87,59 @@ mod device {
     const FADING_OUT: u8 = 1;
     const SILENT: u8 = 2;
     const FAILED: u8 = 3;
+    const REPORT_INTERVAL: Duration = Duration::from_secs(30);
+
+    #[derive(Default)]
+    struct CallbackHealth {
+        overruns: AtomicU64,
+        late_gaps: AtomicU64,
+        missed_locks: AtomicU64,
+        worst_work_us: AtomicU64,
+        worst_gap_us: AtomicU64,
+        peak_load: AtomicU64,
+        modes: AtomicU8,
+    }
+
+    impl CallbackHealth {
+        fn record(&self, work: Duration, budget: Duration, gap: Duration, missed: u64, modes: u8) {
+            let over = budget > Duration::ZERO && work >= budget;
+            if !over && gap.is_zero() && missed == 0 {
+                return;
+            }
+            self.worst_work_us
+                .fetch_max(work.as_micros() as u64, Ordering::Relaxed);
+            self.worst_gap_us
+                .fetch_max(gap.as_micros() as u64, Ordering::Relaxed);
+            if !budget.is_zero() {
+                let percent = (100 * work.as_nanos() / budget.as_nanos()) as u64;
+                self.peak_load.fetch_max(percent, Ordering::Relaxed);
+            }
+            self.modes.fetch_or(modes, Ordering::Relaxed);
+            self.overruns.fetch_add(u64::from(over), Ordering::Release);
+            self.late_gaps
+                .fetch_add(u64::from(!gap.is_zero()), Ordering::Release);
+            self.missed_locks.fetch_add(missed, Ordering::Release);
+        }
+
+        fn report(&self) -> bool {
+            let overruns = self.overruns.swap(0, Ordering::AcqRel);
+            let gaps = self.late_gaps.swap(0, Ordering::AcqRel);
+            let locks = self.missed_locks.swap(0, Ordering::AcqRel);
+            if overruns == 0 && gaps == 0 && locks == 0 {
+                return false;
+            }
+            let work = self.worst_work_us.swap(0, Ordering::Relaxed) as f64 / 1000.0;
+            let gap = self.worst_gap_us.swap(0, Ordering::Relaxed) as f64 / 1000.0;
+            let load = self.peak_load.swap(0, Ordering::Relaxed);
+            let modes = self.modes.swap(0, Ordering::Relaxed);
+            eprintln!(
+                "Heya audio output: {overruns} overruns, {gaps} late callbacks, {locks} missed locks, worst render {work:.2} ms ({load}% of a block), worst late start {gap:.2} ms, crossfade {}, tempo change {}",
+                modes & RENDERED_CROSSFADE != 0,
+                modes & RENDERED_TEMPO_CHANGE != 0,
+            );
+            true
+        }
+    }
 
     /// Why no output device plays, if none does.
     pub fn unavailable() -> Option<String> {
@@ -176,32 +233,60 @@ mod device {
             .unwrap_or(48000)
     }
 
+    fn preferred_buffer(rate: u32, supported: SupportedBufferSize) -> BufferSize {
+        match supported {
+            SupportedBufferSize::Range { min, max } if min <= max && max > 0 => {
+                BufferSize::Fixed(rate.div_ceil(25).clamp(min.max(1), max))
+            }
+            _ => BufferSize::Default,
+        }
+    }
+
     fn open(
         device: &Device,
         supported: SupportedStreamConfig,
         state: &Arc<Mutex<AudioCallbackState>>,
         rate: u32,
         signal: Arc<AtomicU8>,
+        health: &Arc<CallbackHealth>,
+        ready: &mut impl FnMut(),
     ) -> Result<Stream, String> {
-        let config = supported.config();
-        let s = state.clone();
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => build::<f32>(device, config, rate, s, signal),
-            SampleFormat::F64 => build::<f64>(device, config, rate, s, signal),
-            SampleFormat::I8 => build::<i8>(device, config, rate, s, signal),
-            SampleFormat::I16 => build::<i16>(device, config, rate, s, signal),
-            SampleFormat::I24 => build::<cpal::I24>(device, config, rate, s, signal),
-            SampleFormat::I32 => build::<i32>(device, config, rate, s, signal),
-            SampleFormat::I64 => build::<i64>(device, config, rate, s, signal),
-            SampleFormat::U8 => build::<u8>(device, config, rate, s, signal),
-            SampleFormat::U16 => build::<u16>(device, config, rate, s, signal),
-            SampleFormat::U24 => build::<cpal::U24>(device, config, rate, s, signal),
-            SampleFormat::U32 => build::<u32>(device, config, rate, s, signal),
-            SampleFormat::U64 => build::<u64>(device, config, rate, s, signal),
-            other => return Err(format!("unsupported output sample format {other}")),
-        }
-        .map_err(|e| format!("audio output stream: {e}"))?;
-        Ok(stream)
+        let preferred = preferred_buffer(supported.sample_rate(), *supported.buffer_size());
+        let mut start = |buffer_size| {
+            let mut config = supported.config();
+            config.buffer_size = buffer_size;
+            let s = state.clone();
+            let signal = signal.clone();
+            let health = health.clone();
+            let stream = match supported.sample_format() {
+                SampleFormat::F32 => build::<f32>(device, config, rate, s, signal, health),
+                SampleFormat::F64 => build::<f64>(device, config, rate, s, signal, health),
+                SampleFormat::I8 => build::<i8>(device, config, rate, s, signal, health),
+                SampleFormat::I16 => build::<i16>(device, config, rate, s, signal, health),
+                SampleFormat::I24 => build::<cpal::I24>(device, config, rate, s, signal, health),
+                SampleFormat::I32 => build::<i32>(device, config, rate, s, signal, health),
+                SampleFormat::I64 => build::<i64>(device, config, rate, s, signal, health),
+                SampleFormat::U8 => build::<u8>(device, config, rate, s, signal, health),
+                SampleFormat::U16 => build::<u16>(device, config, rate, s, signal, health),
+                SampleFormat::U24 => build::<cpal::U24>(device, config, rate, s, signal, health),
+                SampleFormat::U32 => build::<u32>(device, config, rate, s, signal, health),
+                SampleFormat::U64 => build::<u64>(device, config, rate, s, signal, health),
+                other => return Err(format!("unsupported output sample format {other}")),
+            }
+            .map_err(|e| format!("audio output stream: {e}"))?;
+            ready();
+            stream
+                .play()
+                .map_err(|e| format!("audio output play: {e}"))?;
+            Ok(stream)
+        };
+        start(preferred).or_else(|error| match preferred {
+            BufferSize::Fixed(_) => {
+                signal.store(STREAMING, Ordering::Release);
+                start(BufferSize::Default)
+            }
+            BufferSize::Default => Err(error),
+        })
     }
 
     fn build<T: SizedSample + FromSample<f32>>(
@@ -210,6 +295,7 @@ mod device {
         mix_rate: u32,
         state: Arc<Mutex<AudioCallbackState>>,
         signal: Arc<AtomicU8>,
+        health: Arc<CallbackHealth>,
     ) -> Result<Stream, cpal::Error> {
         let channels = usize::from(config.channels.max(1));
         let device_rate = config.sample_rate;
@@ -219,12 +305,35 @@ mod device {
         let mut fade = 0_usize;
         let mut stereo = vec![0.0_f32; CHUNK_FRAMES * 2];
         let failure = signal.clone();
+        let atomics = state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .atomics
+            .clone();
+        let mut previous: Option<(Instant, Duration, bool)> = None;
         device.build_output_stream(
             config,
             move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
+                let started = Instant::now();
                 let times = info.timestamp();
-                let heard = Instant::now() + times.playback.duration_since(times.callback);
+                let heard = started + times.playback.duration_since(times.callback);
                 let frames = data.len() / channels;
+                let budget = Duration::from_secs_f64(frames as f64 / f64::from(device_rate));
+                let active = !atomics.output_idle.load(Ordering::Relaxed);
+                let gap = previous
+                    .replace((started, budget, active))
+                    .filter(|&(_, _, was_active)| was_active && active)
+                    .map_or(Duration::ZERO, |(last, period, _)| {
+                        let excess = (started - last).saturating_sub(period);
+                        // Ignore routine jitter below one eighth of a period.
+                        if excess > period / 8 {
+                            excess
+                        } else {
+                            Duration::ZERO
+                        }
+                    });
+                let mut missed = 0;
+                let mut modes = 0;
                 let mut done = 0;
                 while done < frames {
                     let status = signal.load(Ordering::Acquire);
@@ -250,13 +359,18 @@ mod device {
                                 adapter.render(pcm, |input| {
                                     for chunk in input.chunks_mut(CHUNK_FRAMES * 2) {
                                         s.process_callback(chunk);
+                                        modes |= s.render_activity;
                                     }
                                 });
                             } else {
                                 s.process_callback(pcm);
+                                modes |= s.render_activity;
                             }
                         }
-                        Err(_) => pcm.fill(0.0),
+                        Err(_) => {
+                            missed += 1;
+                            pcm.fill(0.0);
+                        }
                     }
                     let out = &mut data[done * channels..(done + n) * channels];
                     for (frame, lr) in out.chunks_exact_mut(channels).zip(pcm.chunks_exact(2)) {
@@ -299,6 +413,7 @@ mod device {
                 for sample in &mut data[done * channels..] {
                     *sample = T::from_sample(0.0);
                 }
+                health.record(started.elapsed(), budget, gap, missed, modes);
             },
             move |_| failure.store(FAILED, Ordering::Release),
             None,
@@ -323,23 +438,44 @@ mod device {
                 }
             }
         };
+        let (reclaim, garbage) = crossbeam_channel::bounded(PCM_RECLAIM_CAPACITY);
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_pcm_reclaimer(Some(reclaim));
+        let health = Arc::new(CallbackHealth::default());
+        let mut next_report = Instant::now();
         while !stop.load(Ordering::Acquire) {
             let signal = Arc::new(AtomicU8::new(STREAMING));
             let opened = preferred_device().and_then(|(device, config)| {
                 let id = identity(&device);
+                let mut announce = Some(id.clone());
+                let mut ready = || {
+                    if let Some(output) = announce.take() {
+                        route(Some(output));
+                    }
+                };
+                let mut start = |at: &Device| {
+                    signal.store(STREAMING, Ordering::Release);
+                    open(
+                        at,
+                        config,
+                        &state,
+                        rate,
+                        signal.clone(),
+                        &health,
+                        &mut ready,
+                    )
+                };
                 #[cfg(target_os = "macos")]
                 let stream = device
                     .id()
                     .ok()
                     .and_then(|uid| cpal::default_host().device_by_id(&uid))
-                    .and_then(|pinned| open(&pinned, config, &state, rate, signal.clone()).ok())
-                    .map_or_else(|| open(&device, config, &state, rate, signal.clone()), Ok)?;
+                    .and_then(|pinned| start(&pinned).ok())
+                    .map_or_else(|| start(&device), Ok)?;
                 #[cfg(not(target_os = "macos"))]
-                let stream = open(&device, config, &state, rate, signal.clone())?;
-                route(Some(id.clone()));
-                stream
-                    .play()
-                    .map_err(|err| format!("audio output play: {err}"))?;
+                let stream = start(&device)?;
                 Ok((stream, id, config))
             });
             let (stream, id, config) = match opened {
@@ -349,6 +485,7 @@ mod device {
                     let until = Instant::now() + Duration::from_secs(1);
                     while Instant::now() < until && !stop.load(Ordering::Acquire) {
                         poll(true);
+                        garbage.try_iter().for_each(drop);
                         std::thread::sleep(Duration::from_millis(20));
                     }
                     continue;
@@ -381,6 +518,10 @@ mod device {
                     REST
                 }) {
                     busy_until = Instant::now() + SETTLE;
+                }
+                garbage.try_iter().for_each(drop);
+                if Instant::now() >= next_report && health.report() {
+                    next_report = Instant::now() + REPORT_INTERVAL;
                 }
                 if Instant::now() >= next_device_poll {
                     next_device_poll = Instant::now() + DEVICE_POLL;
@@ -445,6 +586,61 @@ mod device {
             if !stop.load(Ordering::Acquire) {
                 poll(true);
             }
+        }
+        state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_pcm_reclaimer(None);
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn forty_milliseconds_uses_the_range_that_the_device_reports() {
+            let range = |min, max| SupportedBufferSize::Range { min, max };
+            assert_eq!(
+                preferred_buffer(48_000, range(16, 4096)),
+                BufferSize::Fixed(1920)
+            );
+            assert_eq!(
+                preferred_buffer(44_100, range(16, 4096)),
+                BufferSize::Fixed(1764)
+            );
+            assert_eq!(
+                preferred_buffer(48_000, range(16, 512)),
+                BufferSize::Fixed(512)
+            );
+            assert_eq!(
+                preferred_buffer(48_000, range(2048, 4096)),
+                BufferSize::Fixed(2048)
+            );
+            assert_eq!(
+                preferred_buffer(48_000, SupportedBufferSize::Unknown),
+                BufferSize::Default
+            );
+        }
+
+        #[test]
+        fn timing_counts_gaps_overruns_and_lock_failures_separately() {
+            let health = CallbackHealth::default();
+            let ms = Duration::from_millis;
+            health.record(ms(11), ms(10), ms(2), 0, RENDERED_CROSSFADE);
+            health.record(ms(3), ms(10), Duration::ZERO, 2, RENDERED_TEMPO_CHANGE);
+            health.record(ms(4), ms(10), Duration::ZERO, 0, 0);
+            assert_eq!(health.overruns.load(Ordering::Relaxed), 1);
+            assert_eq!(health.late_gaps.load(Ordering::Relaxed), 1);
+            assert_eq!(health.missed_locks.load(Ordering::Relaxed), 2);
+            assert_eq!(health.worst_work_us.load(Ordering::Relaxed), 11_000);
+            assert_eq!(health.worst_gap_us.load(Ordering::Relaxed), 2000);
+            assert_eq!(health.peak_load.load(Ordering::Relaxed), 110);
+            assert_eq!(
+                health.modes.load(Ordering::Relaxed),
+                RENDERED_CROSSFADE | RENDERED_TEMPO_CHANGE
+            );
+            assert!(health.report());
+            assert!(!health.report());
         }
     }
 }

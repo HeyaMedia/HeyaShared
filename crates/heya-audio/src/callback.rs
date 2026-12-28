@@ -21,7 +21,7 @@ use super::crossfade::{
     compute_skip_duck, compute_transition, dj_transition, ramp_transition,
     should_suppress_crossfade,
 };
-use super::deck::{DeckManager, DeckState, FadeCurve};
+use super::deck::{DeckManager, DeckState, FadeCurve, RetiredPcm};
 use super::dsp::{DspChain, EqScene};
 use super::envelope::{FADE_MS, LEVEL_FADE_MS, PlaybackEnvelope};
 use super::loudness;
@@ -39,6 +39,9 @@ const TIMED_FADE_MS: u64 = 5;
 
 /// The most of a track's silence or fade that an overlap leaves out at an end.
 const MAX_TRIM_SEC: f32 = 15.0;
+
+pub(super) const RENDERED_CROSSFADE: u8 = 1;
+pub(super) const RENDERED_TEMPO_CHANGE: u8 = 2;
 
 /// State the callback writes and other threads read.
 pub struct SharedAtomics {
@@ -213,6 +216,7 @@ pub struct AudioCallbackState {
     start_at: Option<Instant>,
     /// When the first frame of the next block is heard, told by the output.
     pub heard_at: Option<Instant>,
+    pub(super) render_activity: u8,
 
     cmd_rx: Receiver<AudioCommand>,
     event_tx: Sender<EngineEvent>,
@@ -260,6 +264,7 @@ impl AudioCallbackState {
             pending_play_paused: false,
             start_at: None,
             heard_at: None,
+            render_activity: 0,
             cmd_rx,
             event_tx,
             vis_tx,
@@ -275,6 +280,7 @@ impl AudioCallbackState {
 
     /// Fills `data` (interleaved, `self.channels` wide) with the next block.
     pub fn process_callback(&mut self, data: &mut [f32]) {
+        self.render_activity = 0;
         let ch = usize::from(self.channels.max(1));
         // Take decoded data first: a decoder may have queued its final batch.
         self.drain_sample_batches();
@@ -338,6 +344,11 @@ impl AudioCallbackState {
         self.atomics
             .output_idle
             .store(self.output_is_idle(), Ordering::Relaxed);
+    }
+
+    pub(super) fn set_pcm_reclaimer(&mut self, queue: Option<Sender<RetiredPcm>>) {
+        self.deck_mgr.deck_a.retire = queue.clone();
+        self.deck_mgr.deck_b.retire = queue;
     }
 
     fn frames_long(&self, frames: usize) -> Duration {
@@ -454,6 +465,15 @@ impl AudioCallbackState {
             }
             let end = offset + frames * out_ch;
             let (active, pending) = self.deck_mgr.both_decks_mut();
+            let outgoing = self.is_crossfading && pending.has_started_playing;
+            if outgoing {
+                self.render_activity |= RENDERED_CROSSFADE;
+            }
+            let changing =
+                |deck: &DeckState| (deck.tempo(self.playback_rate) - 1.0).abs() > f64::EPSILON;
+            if changing(active) || outgoing && changing(pending) {
+                self.render_activity |= RENDERED_TEMPO_CHANGE;
+            }
             mixer::mix_decks(
                 active,
                 pending,
@@ -479,19 +499,41 @@ impl AudioCallbackState {
     fn drain_deck_channel(&mut self, deck_id: DeckId) {
         let deck = self.deck_mgr.deck_mut(deck_id);
         let Some(rx) = &deck.batches else { return };
-        // Bound the copying per block, even after a stall filled the channels.
+        let channels = usize::from(deck.channels.max(1));
+        let mut allowance = (deck.sample_rate as usize / 4).max(1) * channels;
         for _ in 0..4 {
-            let Ok(batch) = rx.try_recv() else { break };
-            if deck.key() != batch.key || deck.generation != batch.generation {
-                continue;
+            if !deck.can_recycle() {
+                break;
             }
-            deck.samples.extend(batch.samples.iter().copied());
-            if let Some(error) = batch.error {
-                deck.decode_error = Some(error);
+            let Some((mut batch, read)) = deck
+                .partial_batch
+                .take()
+                .or_else(|| rx.try_recv().ok().map(|batch| (batch, 0)))
+            else {
+                break;
+            };
+            if deck.key() == batch.key && deck.generation == batch.generation {
+                let room = deck.samples.capacity() - deck.samples.len();
+                let count = (room / channels * channels)
+                    .min(allowance)
+                    .min(batch.samples.len() - read);
+                let end = read + count;
+                deck.samples
+                    .extend(batch.samples[read..end].iter().copied());
+                if end < batch.samples.len() {
+                    deck.partial_batch = Some((batch, end));
+                    break;
+                }
+                allowance -= count;
+                if let Some(error) = batch.error.take() {
+                    deck.decode_error = Some(error);
+                }
+                deck.fully_decoded |= batch.fully_decoded;
             }
-            if batch.fully_decoded {
-                deck.fully_decoded = true;
-            }
+            deck.recycle(RetiredPcm {
+                batch: Some(batch),
+                ..RetiredPcm::default()
+            });
         }
     }
 
@@ -500,7 +542,10 @@ impl AudioCallbackState {
     // -----------------------------------------------------------------------
 
     fn process_commands(&mut self) {
-        while let Ok(cmd) = self.cmd_rx.try_recv() {
+        while self.deck_mgr.active_deck().can_recycle() {
+            let Ok(cmd) = self.cmd_rx.try_recv() else {
+                break;
+            };
             self.handle_command(cmd);
         }
         self.discard_stale_preload();
@@ -603,6 +648,11 @@ impl AudioCallbackState {
                         revision != self.atomics.preload_revision.load(Ordering::SeqCst)
                     })
                 {
+                    self.deck_mgr.deck(deck).recycle(RetiredPcm {
+                        ring: initial_samples.into(),
+                        receiver: Some(batches),
+                        ..RetiredPcm::default()
+                    });
                     return;
                 }
                 let key = meta.key;
@@ -1450,6 +1500,155 @@ fn apply_fade_start(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pcm_waits_for_ring_space_and_the_owner_takes_retired_buffers() {
+        let (_, commands) = crossbeam_channel::bounded(4);
+        let (events, _) = crossbeam_channel::bounded(16);
+        let (spectrum, _) = crate::spectrum::channel();
+        let atomics = Arc::new(SharedAtomics::new());
+        let mut state = AudioCallbackState::new(commands, events, spectrum, atomics, 48_000);
+        let (retire, reclaim) = crossbeam_channel::bounded(crate::deck::PCM_RECLAIM_CAPACITY);
+        state.set_pcm_reclaimer(Some(retire));
+        let (decode, batches) = crossbeam_channel::bounded(1);
+        let deck = state.deck_mgr.deck_mut(DeckId::A);
+        deck.channels = 2;
+        deck.samples = std::collections::VecDeque::with_capacity(4);
+        deck.samples.extend([1.0, 2.0]);
+        deck.batches = Some(batches);
+        decode
+            .send(crate::types::SampleBatch {
+                key: 0,
+                generation: 0,
+                samples: vec![3.0, 4.0, 5.0, 6.0],
+                fully_decoded: true,
+                error: None,
+            })
+            .unwrap();
+        state.drain_deck_channel(DeckId::A);
+        let deck = state.deck_mgr.deck_mut(DeckId::A);
+        assert_eq!(deck.samples, [1.0, 2.0, 3.0, 4.0]);
+        assert_eq!(deck.samples.capacity(), 4);
+        assert!(!deck.fully_decoded);
+        assert!(reclaim.is_empty());
+        deck.samples.clear();
+        state.drain_deck_channel(DeckId::A);
+        let deck = state.deck_mgr.deck_mut(DeckId::A);
+        assert_eq!(deck.samples, [5.0, 6.0]);
+        assert!(deck.fully_decoded);
+        assert!(reclaim.try_recv().unwrap().batch.is_some());
+        deck.reset();
+        let old = reclaim.try_recv().unwrap();
+        assert_eq!(old.ring, [5.0, 6.0]);
+        assert!(old.receiver.is_some());
+    }
+
+    #[test]
+    #[ignore = "uses twelve busy threads and measures the timing of this host"]
+    fn callback_budget_with_two_decks() {
+        use std::hint::black_box;
+        use std::sync::Barrier;
+        use std::thread;
+
+        const RATE: u32 = 48_000;
+        const BUSY: usize = 12;
+        for frames in [512, 1920] {
+            let (_, commands) = crossbeam_channel::bounded(4);
+            let (events, _) = crossbeam_channel::bounded(16);
+            let (spectrum, _) = crate::spectrum::channel();
+            let atomics = Arc::new(SharedAtomics::new());
+            let mut state = AudioCallbackState::new(commands, events, spectrum, atomics, RATE);
+            let (retire, reclaim) = crossbeam_channel::bounded(crate::deck::PCM_RECLAIM_CAPACITY);
+            state.set_pcm_reclaimer(Some(retire));
+            state.set_state(EngineState::Playing);
+            state.playback_rate = 1.025;
+            state.is_crossfading = true;
+            let overlap = RATE as usize * 6;
+            state.crossfade_remaining_frames = overlap as u64;
+            let (active, outgoing) = state.deck_mgr.both_decks_mut();
+            let mut decoders = Vec::new();
+            for (deck, gain) in [
+                (active, crate::crossfade::fade_in(600, 1.0)),
+                (outgoing, crate::crossfade::fade_out(600, 1.0)),
+            ] {
+                let (send, receive) = crossbeam_channel::bounded(1);
+                let (seek, seeking) = crossbeam_channel::bounded(1);
+                deck.loaded = true;
+                deck.has_started_playing = true;
+                deck.sample_rate = RATE;
+                deck.channels = 2;
+                deck.position = RATE as usize * 6 - 1024;
+                let mut samples = vec![0.125; RATE as usize * 2 * 20];
+                crate::engine::prepare_pcm_ring(&mut samples, RATE);
+                deck.samples = samples.into();
+                deck.fade_curve = Some(FadeCurve::new(gain, overlap));
+                deck.batches = Some(receive);
+                deck.seek_tx = Some(seek);
+                send.send(crate::types::SampleBatch {
+                    key: 0,
+                    generation: 0,
+                    samples: vec![0.125; RATE as usize / 5],
+                    fully_decoded: false,
+                    error: None,
+                })
+                .unwrap();
+                decoders.push((send, seeking));
+            }
+            let period = state.frames_long(frames);
+            let mut data = vec![0.0; frames * 2];
+            let mut max_work = Duration::ZERO;
+            let mut max_late = Duration::ZERO;
+            let mut over = 0;
+            let mut half = 0;
+            let count = (2 * RATE as usize).div_ceil(frames);
+            let done = AtomicBool::new(false);
+            let begin = Barrier::new(BUSY + 1);
+            thread::scope(|scope| {
+                for _ in 0..BUSY {
+                    scope.spawn(|| {
+                        begin.wait();
+                        let until = Instant::now() + Duration::from_secs(8);
+                        while !done.load(Ordering::Relaxed) && Instant::now() < until {
+                            for i in 0_u64..2048 {
+                                black_box(i.wrapping_mul(127));
+                            }
+                        }
+                    });
+                }
+                begin.wait();
+                let mut tick = Instant::now();
+                for _ in 0..count {
+                    thread::sleep(tick.saturating_duration_since(Instant::now()));
+                    state.heard_at = Some(tick + period);
+                    let start = Instant::now();
+                    state.process_callback(&mut data);
+                    let work = start.elapsed();
+                    reclaim.try_iter().for_each(drop);
+                    max_work = max_work.max(work);
+                    max_late = max_late.max(start.saturating_duration_since(tick));
+                    over += usize::from(work >= period);
+                    half += usize::from(work >= period / 2);
+                    tick += period;
+                }
+                done.store(true, Ordering::Relaxed);
+            });
+            assert!(state.deck_mgr.active_deck().played_frames > 0);
+            assert!(state.deck_mgr.pending_deck().played_frames > 0);
+            assert_eq!(
+                state.render_activity,
+                RENDERED_CROSSFADE | RENDERED_TEMPO_CHANGE
+            );
+            eprintln!(
+                "frames={frames} blocks={count} period={:.3}ms worst_render={:.3}ms worst_start_delay={:.3}ms over_half={half} over_budget={over}",
+                period.as_secs_f64() * 1000.0,
+                max_work.as_secs_f64() * 1000.0,
+                max_late.as_secs_f64() * 1000.0,
+            );
+            if frames == 1920 && std::env::var_os("HEYA_REQUIRE_CALLBACK_BUDGET").is_some() {
+                assert_eq!(half, 0, "40 ms output exceeded half of its period");
+            }
+        }
+    }
 
     #[test]
     fn reconnect_resumes_the_same_deck_without_consuming_missing_output() {
