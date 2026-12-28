@@ -157,7 +157,10 @@ impl DeckState {
 
     pub fn reset(&mut self) {
         let rate = self.sample_rate;
+        let mut stretch = std::mem::take(&mut self.stretch);
+        stretch.clear();
         *self = Self::new();
+        self.stretch = stretch;
         self.sample_rate = rate;
     }
 

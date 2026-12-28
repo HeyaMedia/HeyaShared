@@ -6,8 +6,8 @@ use crate::mix::Plan;
 const BASS_HZ: f64 = 200.0;
 /// The bass of a song that must not have any.
 const NO_BASS: f64 = -30.0;
-/// The next song takes this long back to its own tempo, in seconds.
-const BACK: f64 = 20.0;
+/// The next song takes so many beats back to its own tempo.
+const BACK: f64 = 32.0;
 /// The knob for the bass moves in steps of this many frames.
 const STEP: u32 = 16;
 
@@ -42,13 +42,15 @@ impl Blend {
         if !self.into {
             return 1.0;
         }
-        let back = ((self.at - self.length()) / BACK).clamp(0.0, 1.0);
+        let back = ((self.at - self.length()) / self.way_back()).clamp(0.0, 1.0);
+        // It sets off and arrives gently.
+        let back = back * back * (3.0 - 2.0 * back);
         self.plan.speed + (1.0 - self.plan.speed) * back
     }
 
     /// Seconds until the song has its own tempo again.
     pub fn back(&self) -> f64 {
-        (self.length() + BACK - self.at).max(0.0)
+        (self.length() + self.way_back() - self.at).max(0.0)
     }
 
     /// The beat of the mix that sounds, from 1; 0 after the last one.
@@ -67,7 +69,11 @@ impl Blend {
     }
 
     pub fn finished(&self) -> bool {
-        self.into && self.at >= self.length() + BACK
+        self.into && self.at >= self.length() + self.way_back()
+    }
+
+    fn way_back(&self) -> f64 {
+        BACK * self.plan.beat
     }
 
     fn length(&self) -> f64 {

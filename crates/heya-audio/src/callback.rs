@@ -235,6 +235,8 @@ impl AudioCallbackState {
         let mut deck_mgr = DeckManager::new();
         deck_mgr.deck_a.sample_rate = sample_rate;
         deck_mgr.deck_b.sample_rate = sample_rate;
+        deck_mgr.deck_a.stretch.prepare(sample_rate);
+        deck_mgr.deck_b.stretch.prepare(sample_rate);
         Self {
             deck_mgr,
             dsp_chain: DspChain::new(sample_rate),
@@ -937,7 +939,7 @@ impl AudioCallbackState {
         let active = self.deck_mgr.deck_mut(id);
         let duration = active.meta.as_ref().map_or(0, |m| m.duration_ms);
         let mut buffering = false;
-        active.stretch = Default::default();
+        active.stretch.clear();
         active.blend = None;
         if active.loaded && active.channels > 0 && active.sample_rate > 0 {
             let target = ((position_ms as u128 * active.sample_rate as u128 / 1000)

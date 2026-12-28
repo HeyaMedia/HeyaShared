@@ -41,6 +41,7 @@ mod resample;
 mod sound;
 #[cfg(feature = "decode")]
 mod source;
+mod spectral;
 pub mod spectrum;
 #[cfg(feature = "decode")]
 pub mod stored;
