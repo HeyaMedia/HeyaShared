@@ -4,6 +4,7 @@ The Rust crates that the parts of [Heya](https://heya.media) share: the [app](ht
 
 | Crate | What it does |
 | --- | --- |
+| [`heya-airplay`](crates/heya-airplay/README.md) | Sends sound to AirPlay 2 speakers, with an exact clock |
 | [`heya-audio`](crates/heya-audio/README.md) | Beats, mixing, equalizer, loudness and a whole player |
 | [`heya-files`](crates/heya-files/README.md) | Folders with media files, on this computer or in an SMB share |
 | [`heya-keys`](crates/heya-keys/README.md) | Seals saved passwords and tokens with a key in a private file |
