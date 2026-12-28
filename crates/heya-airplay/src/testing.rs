@@ -4,9 +4,9 @@ use crate::{
     clock::{self, Speakers},
     pair::{self, Line, cipher},
     rtsp::PLIST,
-    sound::{FRAMES, RATE},
+    sound::{FRAMES, RATE, Song},
 };
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chacha20poly1305::aead::{Aead, Payload};
 use plist::{Dictionary, Value};
 use std::{
@@ -34,6 +34,12 @@ pub struct Heard {
     pub connections: usize,
     /// Whether somebody is connected.
     pub open: bool,
+    /// What its screen shows.
+    pub song: Song,
+    /// The kind of the picture, and its bytes.
+    pub picture: Option<(String, Vec<u8>)>,
+    /// The first frame of the song and the one after its last.
+    progress: Option<(u32, u32)>,
 }
 
 impl Heard {
@@ -48,6 +54,48 @@ impl Heard {
             Some(at) => self.packets.push((at, samples)),
             None => self.early.push((frame, samples)),
         }
+    }
+
+    /// The second of the song that is heard now, as its screen shows it, and
+    /// how many it has.
+    pub fn place(&self) -> Option<(f64, f64)> {
+        let (start, end) = self.progress?;
+        let since = (clock::now() - self.time(start)?) as f64 / 1e9;
+        let length = f64::from(end.wrapping_sub(start)) / f64::from(RATE);
+        Some((since, length))
+    }
+
+    fn show(&mut self, kind: &str, body: &[u8]) -> Result<()> {
+        if kind.starts_with("image/") {
+            self.picture = Some((kind.to_owned(), body.to_vec()));
+        } else if kind == "application/x-dmap-tagged" {
+            // A list, and in it the names.
+            let mut rest = body.get(8..).context("no list")?;
+            while let Some((head, more)) = rest.split_at_checked(8) {
+                let length = u32::from_be_bytes(head[4..].try_into()?) as usize;
+                let (value, after) = more.split_at_checked(length).context("cut off")?;
+                let value = String::from_utf8(value.to_vec())?;
+                match &head[..4] {
+                    b"minm" => self.song.title = value,
+                    b"asar" => self.song.artist = value,
+                    b"asal" => self.song.album = value,
+                    _ => {}
+                }
+                rest = after;
+            }
+        } else {
+            let text = String::from_utf8_lossy(body);
+            if let Some(level) = text.trim().strip_prefix("volume: ") {
+                self.volume = level.parse()?;
+            } else if let Some(at) = text.trim().strip_prefix("progress: ") {
+                let at: Vec<u32> = at.split('/').filter_map(|n| n.parse().ok()).collect();
+                let &[start, _, end] = &at[..] else {
+                    bail!("no progress: {text}");
+                };
+                self.progress = Some((start, end));
+            }
+        }
+        Ok(())
     }
 
     /// What was heard up to now, in stretches without a gap.
@@ -170,7 +218,10 @@ async fn serve(mut stream: TcpStream, heard: &Arc<Mutex<Heard>>) -> Result<()> {
         let words: Vec<&str> = first.split(' ').collect();
         let mut paired = false;
         let answer = match (words[0], words[1]) {
-            ("GET", "/info") => dictionary(vec![("initialVolume", (-24.0).into())])?,
+            ("GET", "/info") => dictionary(vec![
+                ("initialVolume", (-24.0).into()),
+                ("features", 0x1_C340_445F_8A00_u64.into()),
+            ])?,
             ("POST", "/pair-setup") => {
                 let items = pair::unpack(&body)?;
                 match pair::piece(&items, pair::KEY) {
@@ -220,10 +271,11 @@ async fn serve(mut stream: TcpStream, heard: &Arc<Mutex<Heard>>) -> Result<()> {
                 }
             }
             ("SET_PARAMETER", _) => {
-                let text = String::from_utf8_lossy(&body);
-                if let Some(level) = text.trim().strip_prefix("volume: ") {
-                    heard.lock().unwrap().volume = level.parse()?;
-                }
+                let kind = head.lines().find_map(|l| l.strip_prefix("Content-Type: "));
+                heard
+                    .lock()
+                    .unwrap()
+                    .show(kind.unwrap_or_default(), &body)?;
                 Vec::new()
             }
             ("FLUSH", _) => {
@@ -322,7 +374,7 @@ fn samples(packet: &[u8]) -> Vec<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Clock, Sender, Speaker};
+    use crate::{Clock, Sender, Song, Speaker};
     use std::time::Duration;
 
     #[tokio::test(flavor = "multi_thread")]
@@ -339,6 +391,19 @@ mod tests {
         assert!((remote.loudness().await.unwrap() - 0.2).abs() < 0.001);
         remote.volume(0.5).await.unwrap();
         assert_eq!(there.heard().volume, -15.0);
+        let song = Song {
+            title: "Tide".into(),
+            artist: "Sine".into(),
+            album: "Waves".into(),
+        };
+        remote.song(&song).await.unwrap();
+        remote.picture("image/jpeg", &[0xff; 9000]).await.unwrap();
+        {
+            let heard = there.heard();
+            assert_eq!(heard.song, song);
+            let (kind, bytes) = heard.picture.as_ref().unwrap();
+            assert_eq!((kind.as_str(), bytes.len()), ("image/jpeg", 9000));
+        }
         let mut next = 0i16;
         let mut packet = || {
             let from = next;
@@ -351,6 +416,13 @@ mod tests {
         }
         let left = sender.left();
         assert!(left > Duration::from_millis(1750) && left < Duration::from_millis(2250));
+        // The next frame is a minute into the song.
+        let minute = Duration::from_secs(60);
+        remote.progress(minute, minute * 3).await.unwrap();
+        let (at, length) = there.heard().place().unwrap();
+        let wanted = 60.0 - sender.left().as_secs_f64();
+        assert!((at - wanted).abs() < 0.1, "{at} {wanted}");
+        assert!((length - 180.0).abs() < 0.001);
         sender.flush().await.unwrap();
         let heard = there.heard().stretches();
         assert_eq!(heard.len(), 1);

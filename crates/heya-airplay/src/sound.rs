@@ -39,7 +39,7 @@ pub struct Speaker {
 }
 
 /// What a speaker with a screen shows.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Song {
     pub title: String,
     pub artist: String,
@@ -91,7 +91,14 @@ pub struct Remote {
     speaker: IpAddr,
     /// How loud the speaker says that it begins.
     first: Option<f32>,
+    /// What the speaker says that it can do, a bit for each thing.
+    can: Option<u64>,
 }
+
+/// The bits of what a speaker with a screen shows.
+const PICTURE: u64 = 1 << 15;
+const PROGRESS: u64 = 1 << 16;
+const TEXT: u64 = 1 << 17;
 
 impl Drop for Sender {
     fn drop(&mut self) {
@@ -120,7 +127,9 @@ impl Sender {
         // Some speakers want to be asked who they are before anything else.
         let about = control.ask("GET", Some("/info"), "", None).await?.body;
         let about = Value::from_reader(std::io::Cursor::new(about)).ok();
-        let first = about.and_then(|about| about.as_dictionary()?.get("initialVolume")?.as_real());
+        let about = about.as_ref().and_then(Value::as_dictionary);
+        let first = about.and_then(|about| about.get("initialVolume")?.as_real());
+        let can = about.and_then(|about| about.get("features")?.as_unsigned_integer());
         let key = control.pair().await?;
         let (own, ip) = (control.own()?.ip(), speaker.address.ip());
         let peer = Value::Dictionary(dictionary(vec![
@@ -215,6 +224,7 @@ impl Sender {
             shared: shared.clone(),
             speaker: ip,
             first: first.map(|level| share(level as f32)),
+            can,
         };
         Ok(Self {
             remote,
@@ -364,7 +374,21 @@ impl Remote {
         self.set("text/parameters", body.as_bytes()).await
     }
 
+    /// Whether it shows this. One that does not say so is not asked: it could
+    /// leave the question without an answer.
+    fn shows(&self, what: u64) -> bool {
+        self.can.is_some_and(|can| can & what != 0)
+    }
+
+    /// Whether the speaker takes a picture.
+    pub fn takes_pictures(&self) -> bool {
+        self.shows(PICTURE)
+    }
+
     pub async fn song(&self, song: &Song) -> Result<()> {
+        if !self.shows(TEXT) {
+            return Ok(());
+        }
         let mut inner = Vec::new();
         for (name, value) in [
             (b"minm", &song.title),
@@ -380,11 +404,17 @@ impl Remote {
 
     /// A picture as JPEG or PNG.
     pub async fn picture(&self, kind: &str, bytes: &[u8]) -> Result<()> {
+        if !self.takes_pictures() {
+            return Ok(());
+        }
         self.set(kind, bytes).await
     }
 
     /// Where the song stands. The next frame to be sent is at `position`.
     pub async fn progress(&self, position: Duration, length: Duration) -> Result<()> {
+        if !self.shows(PROGRESS) {
+            return Ok(());
+        }
         let frames = |time: Duration| (time.as_secs_f64() * f64::from(RATE)) as u64 as u32;
         let next = self.shared.frame.load(Ordering::Relaxed);
         let start = next.wrapping_sub(frames(position));
