@@ -15,6 +15,7 @@ pub mod place;
 mod share;
 pub mod smb;
 pub mod standstill;
+mod tagged;
 #[cfg(unix)]
 pub mod write;
 
@@ -546,11 +547,10 @@ impl File {
     /// FFmpeg and FFprobe input. Local files stay plain paths.
     pub async fn input(&self) -> Result<MediaInput, Error> {
         if matches!(self.reader, Reader::Local(_)) {
-            return Ok(MediaInput::Path(self.target.clone()));
+            return Ok(tagged::input(&self.path, MediaInput::Path(self.target.clone())).await);
         }
-        loopback::lease(self.volume.clone(), self.path.clone(), self.stamp.clone())
-            .await
-            .map(MediaInput::Url)
+        let lease = loopback::lease(self.volume.clone(), self.path.clone(), self.stamp.clone());
+        Ok(tagged::input(&self.path, MediaInput::Url(lease.await?)).await)
     }
 
     /// Convert the checked handle for a synchronous parser.
@@ -698,6 +698,8 @@ impl Seek for Blocking {
 pub enum MediaInput {
     Path(PathBuf),
     Url(loopback::Lease),
+    /// The part of a file that FFmpeg can read.
+    Behind(Box<tagged::Behind>),
 }
 
 /// Reads at any place of a file, also at the same time.
@@ -728,6 +730,10 @@ impl MediaInput {
         match self {
             Self::Path(_) => "file",
             Self::Url(_) => "http,tcp",
+            Self::Behind(part) => match part.whole {
+                Self::Url(_) => "http,tcp,subfile",
+                _ => "file,subfile",
+            },
         }
     }
 
@@ -752,6 +758,7 @@ impl MediaInput {
         match self {
             Self::Url(lease) => lease.hold().await,
             Self::Path(_) => Ok(()),
+            Self::Behind(part) => Box::pin(part.whole.hold()).await,
         }
     }
 
@@ -760,6 +767,7 @@ impl MediaInput {
     /// after it ran and before believing its answer.
     pub fn reached(&self) -> Result<(), Error> {
         match self {
+            Self::Behind(part) => part.whole.reached(),
             Self::Url(lease) if !lease.read() => {
                 Err(Error::Unreachable(io::ErrorKind::ConnectionAborted.into()))
             }
@@ -782,6 +790,7 @@ impl MediaInput {
     /// The same file, to read parts of it here.
     pub async fn random(&self) -> Result<Random, Error> {
         match self {
+            Self::Behind(part) => Box::pin(part.whole.random()).await,
             Self::Url(lease) => {
                 let file = lease.file().await?;
                 match file.reader {
@@ -813,7 +822,11 @@ impl MediaInput {
     /// Whether every read of a program succeeded. FFmpeg can end without an error
     /// after a file broke off, so its answer may be only a part.
     pub fn unbroken(&self) -> bool {
-        !matches!(self, Self::Url(lease) if lease.failed())
+        match self {
+            Self::Url(lease) => !lease.failed(),
+            Self::Path(_) => true,
+            Self::Behind(part) => part.whole.unbroken(),
+        }
     }
 }
 
@@ -822,6 +835,7 @@ impl AsRef<OsStr> for MediaInput {
         match self {
             Self::Path(path) => path.as_os_str(),
             Self::Url(lease) => OsStr::new(lease.url()),
+            Self::Behind(part) => &part.address,
         }
     }
 }

@@ -1427,6 +1427,37 @@ fn flac_with_leading_id3_and_trailing_id3v1_keeps_the_last_frame() {
     assert!(decode(&wrapped) == expected);
 }
 
+#[test]
+fn an_mp3_inside_a_wav_file_plays_and_seeks_like_the_song_alone() {
+    // Frames of silence: 128 kbit/s, 44.1 kHz, stereo, 417 bytes.
+    let frame = [b"\xff\xfb\x90\x64".as_slice(), &[0; 413]].concat();
+    let song = frame.repeat(200);
+    let mut wav = b"ID3\x03\0\0\0\0\x01\0".to_vec();
+    wav.extend([0; 128]);
+    wav.extend(b"RIFF\0\0\0\0WAVEfmt \x1e\0\0\0\x55\0\x02\0");
+    wav.extend([0; 26]);
+    wav.extend(b"data");
+    wav.extend(u32::try_from(song.len()).unwrap().to_le_bytes());
+    wav.extend(&song);
+    wav.extend(b"LIST\x04\0\0\0abcd");
+    let dir = Dir::new("mp3-in-wav");
+    let (alone, wrapped) = (dir.file("alone.mp3"), dir.file("wrapped.mp3"));
+    std::fs::write(&alone, song).unwrap();
+    std::fs::write(&wrapped, wav).unwrap();
+    let read = |path: &Path, from: u64| {
+        let mut d = decode::probe_file(path).unwrap_or_else(|e| panic!("{path:?}: {e}"));
+        decode::seek_to_ms(&mut d, from).unwrap();
+        let samples = decode::decode_batch(&mut d, 1_000_000).unwrap().len();
+        assert!(d.finished && !d.aborted && !d.had_decode_errors);
+        (samples, d.duration_ms())
+    };
+    for from in [0, 3000] {
+        let found = read(&alone, from);
+        assert!(found.0 > 100_000);
+        assert_eq!(read(&wrapped, from), found);
+    }
+}
+
 /// How the fake server answers a request for a piece of its file.
 #[derive(Clone, Copy, PartialEq)]
 enum Answer {

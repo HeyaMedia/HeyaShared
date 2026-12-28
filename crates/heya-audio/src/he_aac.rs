@@ -24,7 +24,7 @@ impl HeAac {
             decoder,
             config,
             output: AudioBuffer::new(
-                AudioSpec::new(48000, layouts::CHANNEL_LAYOUT_STEREO.into()),
+                AudioSpec::new(48000, layouts::CHANNEL_LAYOUT_STEREO),
                 2048,
             ),
             pcm: vec![0; 4096],
@@ -68,7 +68,7 @@ impl HeAac {
         if frames > self.pcm.len() / channels || !(8000..=768000).contains(&info.sampleRate) {
             return Err(Error::DecodeError("Invalid HE-AAC output format"));
         }
-        let spec = AudioSpec::new(info.sampleRate as u32, layout.into());
+        let spec = AudioSpec::new(info.sampleRate as u32, layout);
         if self.output.spec() != &spec {
             self.output = AudioBuffer::new(spec, self.pcm.len() / channels);
         }
