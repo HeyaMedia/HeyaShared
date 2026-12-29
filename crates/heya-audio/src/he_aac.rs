@@ -23,10 +23,7 @@ impl HeAac {
         Ok(Self {
             decoder,
             config,
-            output: AudioBuffer::new(
-                AudioSpec::new(48000, layouts::CHANNEL_LAYOUT_STEREO),
-                2048,
-            ),
+            output: AudioBuffer::new(AudioSpec::new(48000, layouts::CHANNEL_LAYOUT_STEREO), 2048),
             pcm: vec![0; 4096],
         })
     }

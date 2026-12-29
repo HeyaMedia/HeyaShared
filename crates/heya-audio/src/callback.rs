@@ -346,6 +346,7 @@ impl AudioCallbackState {
             .store(self.output_is_idle(), Ordering::Relaxed);
     }
 
+    #[cfg(any(feature = "device", test))]
     pub(super) fn set_pcm_reclaimer(&mut self, queue: Option<Sender<RetiredPcm>>) {
         self.deck_mgr.deck_a.retire = queue.clone();
         self.deck_mgr.deck_b.retire = queue;
@@ -1543,6 +1544,7 @@ mod tests {
         assert!(old.receiver.is_some());
     }
 
+    #[cfg(feature = "device")]
     #[test]
     #[ignore = "uses twelve busy threads and measures the timing of this host"]
     fn callback_budget_with_two_decks() {
