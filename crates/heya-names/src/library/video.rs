@@ -110,16 +110,6 @@ pub fn movie(path: &Path) -> Option<Entry> {
 /// the release year or after the folder's title count, and without either only
 /// those in brackets or after a dash.
 pub fn edition(path: &Path) -> Option<String> {
-    static WORDS: LazyLock<Regex> = LazyLock::new(|| {
-        pattern(concat!(
-            r"(?i)\b(?:director[’']?s?[ ](?:cut|edition)|extended(?:[ ](?:cut|edition|version))?",
-            r"|theatrical(?:[ ](?:cut|edition|version|release))?|unrated(?:[ ](?:cut|edition))?",
-            r"|uncut|uncensored|remastered|restored|imax(?:[ ](?:enhanced|edition))?|final[ ]cut",
-            r"|ultimate[ ](?:cut|edition)|special[ ]edition|collector[’']?s[ ]edition",
-            r"|(?:[0-9]{1,3}(?:st|nd|rd|th)[ ])?anniversary(?:[ ]edition)?|redux|despecialized",
-            r"|open[ ]matte|fan[ ]?edit|criterion(?:[ ](?:collection|edition))?)\b"
-        ))
-    });
     static ASIDE: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"\[[^\]]*\]|\([^)]*\)|\{[^}]*\}| - .*$"));
 
@@ -143,43 +133,7 @@ pub fn edition(path: &Path) -> Option<String> {
             .collect::<Vec<_>>()
             .join(" ")
     };
-    let mut names: Vec<String> = Vec::new();
-    for found in WORDS.find_iter(&tail.replace(['.', '_'], " ")) {
-        let name = edition_name(found.as_str());
-        if !names.contains(&name) {
-            names.push(name);
-        }
-    }
-    (!names.is_empty()).then(|| names.join(", "))
-}
-
-/// One spelling for each edition, however a file name writes it.
-fn edition_name(words: &str) -> String {
-    let words = words.to_ascii_lowercase();
-    let first = words.split(' ').next().unwrap_or_default();
-    match first {
-        "extended" => "Extended".into(),
-        "theatrical" => "Theatrical".into(),
-        "unrated" => "Unrated".into(),
-        "uncut" => "Uncut".into(),
-        "uncensored" => "Uncensored".into(),
-        "remastered" => "Remastered".into(),
-        "restored" => "Restored".into(),
-        "imax" => "IMAX".into(),
-        "final" => "Final Cut".into(),
-        "ultimate" if words.ends_with("cut") => "Ultimate Cut".into(),
-        "ultimate" => "Ultimate Edition".into(),
-        "special" => "Special Edition".into(),
-        "redux" => "Redux".into(),
-        "despecialized" => "Despecialized".into(),
-        "open" => "Open Matte".into(),
-        "criterion" => "Criterion".into(),
-        _ if first.starts_with("director") => "Director's Cut".into(),
-        _ if first.starts_with("collector") => "Collector's Edition".into(),
-        _ if first.starts_with("fan") => "Fan Edit".into(),
-        "anniversary" => "Anniversary Edition".into(),
-        number => format!("{number} Anniversary Edition"),
-    }
+    crate::editions::library(&tail)
 }
 
 fn numbers(text: &str) -> Option<Vec<i32>> {

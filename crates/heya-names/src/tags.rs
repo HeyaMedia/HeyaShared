@@ -151,27 +151,9 @@ static WORDS: LazyLock<Words> = LazyLock::new(|| {
     .map(|(codec, words)| (codec, word(words)))
     .into(),
     languages: LANGUAGES.iter().map(|(l, words)| (*l, word(words))).collect(),
-    editions: [
-        ("Director's Cut", "director'?s? (?:cut|edition)|dc"),
-        ("Extended", "extended"),
-        ("Theatrical", "theatrical"),
-        ("Unrated", "unrated"),
-        ("Uncut", "uncut"),
-        ("Uncensored", "uncensored"),
-        ("Remastered", "remastered|4k remaster(?:ed)?"),
-        ("Restored", "restored"),
-        ("IMAX", "imax"),
-        ("Final Cut", "final cut"),
-        ("Ultimate Edition", "ultimate (?:cut|edition)"),
-        ("Special Edition", "special edition"),
-        ("Collector's Edition", "collector'?s edition"),
-        ("Anniversary Edition", r"(?:\d{2,3}th )?anniversary(?: edition)?"),
-        ("Open Matte", "open matte"),
-        ("Criterion", "criterion"),
-        ("Hybrid", "hybrid"),
-    ]
-    .map(|(name, words)| (name, word(words)))
-    .into(),
+    editions: crate::editions::releases()
+        .map(|(name, words)| (name, word(words)))
+        .collect(),
 }
 });
 

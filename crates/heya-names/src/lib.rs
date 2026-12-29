@@ -5,6 +5,7 @@
 //! title stands before it. Words that could be part of a title, such as
 //! `Proper` or `French`, count only behind it.
 mod album;
+mod editions;
 mod episodes;
 pub mod library;
 pub mod place;
