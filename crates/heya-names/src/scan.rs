@@ -4,6 +4,14 @@ use crate::pattern;
 use regex::{Match, Regex};
 use std::sync::LazyLock;
 
+/// The readers normalize characters differently before comparing letters and digits.
+pub(super) fn title_key(chars: impl Iterator<Item = char>) -> String {
+    chars
+        .filter(|c| c.is_alphanumeric())
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Four digits ending at a word boundary. Keep byte offsets into the original
 /// text so each reader can check its own delimiters without copying the title.
 pub(super) fn years(text: &str) -> impl Iterator<Item = Match<'_>> {
@@ -56,6 +64,18 @@ impl NumberList {
 #[cfg(test)]
 mod tests {
     use super::NumberList::{Library, Release};
+    use crate::{fold, library::equal_title};
+
+    #[test]
+    fn library_titles_keep_accents_that_release_names_can_omit() {
+        let title = "Amélie & Søn: Part 2";
+        let plain = "Amelie and søn part 2";
+        assert_eq!(fold(title), fold(plain));
+        assert!(!equal_title(title, plain));
+        assert!(equal_title(title, "amélie and søn part 2"));
+        assert_eq!(fold("A×B"), fold("AxB"));
+        assert!(!equal_title("A×B", "AxB"));
+    }
 
     #[test]
     fn files_and_packs_share_ranges_but_have_different_limits() {

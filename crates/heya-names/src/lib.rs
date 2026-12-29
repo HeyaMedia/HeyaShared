@@ -95,13 +95,8 @@ fn pattern(text: &str) -> Regex {
 
 /// A title for comparison: letters and digits only, without case and accents.
 pub fn fold(title: &str) -> String {
-    title
-        .replace('&', " and ")
-        .replace('×', "x")
-        .nfkd()
-        .filter(|c| !is_combining_mark(*c) && c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let text = title.replace('&', " and ").replace('×', "x");
+    scan::title_key(text.nfkd().filter(|c| !is_combining_mark(*c)))
 }
 
 /// A looser key: also without `and` and the articles, which names often drop.

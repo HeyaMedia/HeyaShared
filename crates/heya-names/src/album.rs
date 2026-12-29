@@ -62,11 +62,7 @@ fn words(text: &str) -> Vec<Word> {
             open = false;
             continue;
         }
-        let plain: String = std::iter::once(sign)
-            .nfkd()
-            .filter(|c| c.is_alphanumeric())
-            .flat_map(char::to_lowercase)
-            .collect();
+        let plain = crate::scan::title_key(std::iter::once(sign).nfkd());
         match all.last_mut() {
             _ if plain.is_empty() => open = false,
             Some(word) if open => {

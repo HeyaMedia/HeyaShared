@@ -261,10 +261,7 @@ fn title_key(title: &str) -> String {
         .replace('½', "1/2")
         .replace('¼', "1/4")
         .replace('¾', "3/4");
-    text.chars()
-        .filter(|c| c.is_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    crate::scan::title_key(text.chars())
 }
 
 pub fn equal_title(left: &str, right: &str) -> bool {
