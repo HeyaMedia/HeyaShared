@@ -1,25 +1,9 @@
-/// Text that can stand between two artists. "AB/CD" and "Q&Q" have no spaces.
-pub const SEPARATORS: [&str; 11] = [
-    " & ",
-    " / ",
-    ", ",
-    " feat. ",
-    " feat ",
-    " ft. ",
-    " ft ",
-    " featuring ",
-    " x ",
-    " vs. ",
-    " vs ",
-];
-
-/// Words that join artists but also stand inside many names, so the text alone
-/// never cuts at them. Tags or a matched credit must name both sides.
-const WORDS: [&str; 5] = [" and ", " with ", " presents ", " pres. ", " pres "];
+use crate::scan::CREDIT_WORDS;
+pub use crate::scan::SEPARATORS;
 
 /// The separators of a credit as byte ranges.
 pub fn separators(credit: &str, words: bool) -> Vec<(usize, usize)> {
-    let words = if words { &WORDS[..] } else { &[] };
+    let words = if words { &CREDIT_WORDS[..] } else { &[] };
     let lower = credit.to_ascii_lowercase();
     let mut found = Vec::new();
     let mut at = 0;

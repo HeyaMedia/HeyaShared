@@ -12,6 +12,35 @@ pub(super) fn title_key(chars: impl Iterator<Item = char>) -> String {
         .collect()
 }
 
+/// Text that can stand between two artists. "AB/CD" and "Q&Q" have no spaces.
+pub const SEPARATORS: [&str; 11] = [
+    " & ",
+    " / ",
+    ", ",
+    " feat. ",
+    " feat ",
+    " ft. ",
+    " ft ",
+    " featuring ",
+    " x ",
+    " vs. ",
+    " vs ",
+];
+
+/// These words also occur inside band names. Library credits need evidence
+/// for both sides before splitting here.
+pub(super) const CREDIT_WORDS: [&str; 5] = [" and ", " with ", " presents ", " pres. ", " pres "];
+
+/// Album names arrive as plain words, with `&` written as `and` and no dots.
+/// Releases also spell out `versus`.
+pub(super) fn joins(word: &str) -> bool {
+    word == "versus"
+        || SEPARATORS
+            .iter()
+            .chain(&CREDIT_WORDS)
+            .any(|separator| separator.trim_ascii() == word)
+}
+
 /// Four digits ending at a word boundary. Keep byte offsets into the original
 /// text so each reader can check its own delimiters without copying the title.
 pub(super) fn years(text: &str) -> impl Iterator<Item = Match<'_>> {
@@ -64,7 +93,24 @@ impl NumberList {
 #[cfg(test)]
 mod tests {
     use super::NumberList::{Library, Release};
-    use crate::{fold, library::equal_title};
+    use crate::{album, fold, library::credit, library::equal_title};
+
+    #[test]
+    fn credit_words_need_context_and_can_belong_to_an_album_title() {
+        assert_eq!(
+            credit::pieces("First and Second"),
+            [("First and Second", "")]
+        );
+        assert_eq!(credit::separators("First and Second", true), [(5, 10)]);
+        assert!(credit::separators("First versus Second", true).is_empty());
+        for join in ["and", "feat.", "versus"] {
+            let name = format!("The Tin Lanterns {join} Sky - Salt & Rope (2019) [FLAC]");
+            let found = album(&name, &["The Tin Lanterns"], &["Salt & Rope"]);
+            assert!(found.artist && found.title && found.rest.is_empty());
+            // Album keeps the words introducing a guest as part of the credit.
+            assert_eq!(found.guests, [join.trim_end_matches('.'), "sky"]);
+        }
+    }
 
     #[test]
     fn library_titles_keep_accents_that_release_names_can_omit() {

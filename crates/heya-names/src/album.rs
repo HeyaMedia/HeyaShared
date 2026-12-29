@@ -1,7 +1,7 @@
 //! Reads the name of a music release. Its parts come in any order, and hyphens
 //! stand within titles too. So it is not cut into pieces: whoever asks says
 //! which artist and album they want, and what remains is judged.
-use crate::pattern;
+use crate::{pattern, scan::joins};
 use regex::Regex;
 use serde::Serialize;
 use std::{ops::Range, sync::LazyLock};
@@ -78,14 +78,6 @@ fn words(text: &str) -> Vec<Word> {
     all
 }
 
-/// Whether a word stands between two artists.
-fn joins(word: &str) -> bool {
-    matches!(
-        word,
-        "and" | "feat" | "ft" | "featuring" | "with" | "vs" | "versus" | "x" | "pres" | "presents"
-    )
-}
-
 /// The words that name other artists: what stands between artist and title
 /// after such as `and`, and what follows a `feat`.
 fn guests(
@@ -116,9 +108,8 @@ fn guests(
         let gap = &name[before..word.at.start];
         // A bracket or a hyphen ends the list of names.
         open &= !gap.contains(['(', ')', '[', ']', '{', '}', '-']);
-        out[at] |= open;
         open |= matches!(word.plain.as_str(), "feat" | "ft" | "featuring");
-        out[at] |= matches!(word.plain.as_str(), "feat" | "ft" | "featuring");
+        out[at] |= open;
     }
     out
 }
