@@ -9,6 +9,7 @@ The Rust crates that the parts of [Heya](https://heya.media) share: the [app](ht
 | [`heya-files`](crates/heya-files/README.md) | Folders with media files, on this computer or in an SMB share |
 | [`heya-keys`](crates/heya-keys/README.md) | Seals saved passwords and tokens with a key in a private file |
 | [`heya-media`](crates/heya-media/README.md) | What media files, their tags and the files beside them say |
+| [`heya-names`](crates/heya-names/README.md) | Reads release names and matches episodes against a catalogue |
 | [`heya-watch`](crates/heya-watch/README.md) | Which files changed below some folders, once it is quiet |
 
 ## Use a crate
