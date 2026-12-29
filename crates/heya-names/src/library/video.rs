@@ -183,21 +183,8 @@ fn edition_name(words: &str) -> String {
 }
 
 fn numbers(text: &str) -> Option<Vec<i32>> {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)(-)?[ex]?([0-9]+)"));
-    let mut result = Vec::new();
-    for c in NUMBER.captures_iter(text) {
-        let n = c[2].parse::<i32>().ok()?;
-        if c.get(1).is_some() {
-            let start = *result.last()?;
-            if n <= start || n - start > 100 {
-                return None;
-            }
-            result.extend(start + 1..=n);
-        } else if !result.contains(&n) {
-            result.push(n);
-        }
-    }
-    (!result.is_empty()).then_some(result)
+    let found = crate::scan::NumberList::Library.expand(text)?;
+    Some(found.into_iter().map(i32::from).collect())
 }
 
 static ALSO_ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ - ([0-9]{3,4})\b"));
@@ -563,6 +550,18 @@ mod tests {
             assert!(episode(Path::new(file), false).is_none());
         }
     }
+    #[test]
+    fn a_library_keeps_the_extra_absolute_number_for_anime_placement() {
+        let name = "86 Silver Buoys - S01E03 - 003.mkv";
+        let file = episode(Path::new(name), true).unwrap().0;
+        let release = crate::read(name, crate::Kind::Anime);
+        assert_eq!(file.episodes, [3]);
+        assert_eq!(release.episodes, [3]);
+        assert_eq!(file.absolute, Some(3));
+        // A release identifies the episode once, using its explicit season.
+        assert!(release.absolute.is_empty());
+    }
+
     #[test]
     fn years_in_titles_are_not_the_release_year() {
         let film = movie(Path::new("Tide Keeper 2049 (2017) {imdb-tt0000000}.mkv")).unwrap();

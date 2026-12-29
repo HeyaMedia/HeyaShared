@@ -17,25 +17,9 @@ pub struct Found {
 
 /// `03`, `03E04`, `03-05`, `03-E05`: all numbers that this means.
 fn numbers(text: &str) -> Vec<u16> {
-    static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)([-~]?)[ ex]*(\d+)"));
-    let mut all: Vec<u16> = Vec::new();
-    for found in NUMBER.captures_iter(text) {
-        let Ok(number) = found[2].parse() else {
-            continue;
-        };
-        match all.last() {
-            // A range that runs backwards or is too long says nothing for sure.
-            Some(last) if !found[1].is_empty() && number != *last => {
-                if number < *last || number - last >= 400 {
-                    return Vec::new();
-                }
-                all.extend(last + 1..=number);
-            }
-            _ if !all.contains(&number) => all.push(number),
-            _ => {}
-        }
-    }
-    all
+    crate::scan::NumberList::Release
+        .expand(text)
+        .unwrap_or_default()
 }
 
 fn placed(found: &Captures<'_>) -> Found {
