@@ -11,6 +11,20 @@ use super::envelope::PlaybackEnvelope;
 use super::stretch::Stretch;
 use super::types::{DeckId, SampleBatch, SeekRequest, TrackMeta};
 
+/// Prepare the initial stereo samples for a streamed `AudioCommand::LoadDeck`.
+/// Call this on the decoder thread. The callback never grows the ring.
+pub fn prepare_pcm_ring(samples: &mut Vec<f32>, rate: u32, ahead_seconds: u64) {
+    // In addition to the decode-ahead window, allow three seconds behind
+    // the playhead and a batch that was sent before the decoder paused.
+    let capacity = rate as usize * (ahead_seconds as usize + 4) * 2;
+    let used = samples.len();
+    if used < capacity {
+        samples.reserve_exact(capacity - used);
+        samples.resize(capacity, 0.0);
+        samples.truncate(used);
+    }
+}
+
 /// A fade curve advanced one frame at a time.
 #[derive(Debug, Clone)]
 pub struct FadeCurve {
@@ -350,6 +364,28 @@ impl DeckManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_quarter_second_load_can_stream_past_the_first_trim() {
+        let mut initial = vec![0.5; 8];
+        prepare_pcm_ring(&mut initial, 16, 1);
+        assert_eq!(initial, [0.5; 8]);
+        let mut deck = DeckState::new();
+        deck.sample_rate = 16;
+        deck.channels = 2;
+        deck.samples = initial.into();
+        deck.seek_tx = Some(crossbeam_channel::bounded(1).0);
+        let capacity = deck.samples.capacity();
+        for _ in 0..32 {
+            assert_eq!(deck.samples[deck.position], 0.5);
+            deck.position += 8;
+            deck.trim_played_samples();
+            deck.samples.extend([0.5; 8]);
+            assert_eq!(deck.samples.capacity(), capacity);
+        }
+        assert_eq!(deck.position_ms(), 8000);
+        assert!(deck.sample_offset > 0);
+    }
 
     #[test]
     fn position_duration_and_trimming() {

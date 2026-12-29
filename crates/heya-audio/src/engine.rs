@@ -1025,15 +1025,7 @@ impl Worker {
 
 /// The decoder makes and touches the ring before the device can see it.
 pub(super) fn prepare_pcm_ring(samples: &mut Vec<f32>, rate: u32) {
-    // In addition to the decode-ahead window, allow three seconds behind
-    // the playhead and a batch that was sent before the decoder paused.
-    let capacity = rate as usize * (AHEAD_SECONDS as usize + 4) * 2;
-    let used = samples.len();
-    if used < capacity {
-        samples.reserve_exact(capacity - used);
-        samples.resize(capacity, 0.0);
-        samples.truncate(used);
-    }
+    crate::deck::prepare_pcm_ring(samples, rate, AHEAD_SECONDS);
 }
 
 fn batch_size(decoder: &DecoderSetup) -> usize {

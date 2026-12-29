@@ -133,6 +133,7 @@ pub enum AudioCommand {
         norm_gain: f32,
         load_id: u64,
         generation: u64,
+        /// For streaming, call [`crate::deck::prepare_pcm_ring`] before sending.
         initial_samples: Vec<f32>,
         batches: crossbeam_channel::Receiver<SampleBatch>,
         fully_decoded: bool,
