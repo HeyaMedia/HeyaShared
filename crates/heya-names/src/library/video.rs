@@ -1,3 +1,4 @@
+use crate::scan::episode_number;
 use regex::Captures;
 
 use super::{Entry, Ids, LazyLock, Path, Regex, dated, name, pattern, stem};
@@ -146,12 +147,14 @@ static ALSO_ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ - ([0-9]{3,
 // Read the season and episode numbers of an SxxEyy or NxNN token.
 fn seasoned(c: &Captures<'_>, file: &str, anime: bool, entry: &mut Entry) -> Option<usize> {
     let token = c.get(0)?;
-    entry.season = Some(c.get(1).or_else(|| c.get(2))?.as_str().parse().ok()?);
+    let season = c.get(1).or_else(|| c.get(2))?.as_str();
+    entry.season = Some(i32::from(episode_number(season)?));
     entry.episodes = numbers(&c[3])?;
     if anime {
         entry.absolute = ALSO_ABSOLUTE
             .captures(&file[token.end()..])
-            .and_then(|n| n[1].parse().ok());
+            .and_then(|n| episode_number(&n[1]))
+            .map(i32::from);
     }
     Some(token.start())
 }
@@ -201,7 +204,7 @@ fn anime_dash<'a>(path: &Path, series: &'a str, number: i32, entry: &mut Entry) 
 fn bare_absolute(path: &Path) -> Option<i32> {
     static BARE: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)^([0-9]{2,4})(?:v[0-9]{1,2})?$"));
     let digits = BARE.captures(stem(path))?.get(1)?.as_str();
-    let number: i32 = digits.parse().ok()?;
+    let number = i32::from(episode_number(digits)?);
     let show = dated(super::series_folder(path)?).0;
     let direct = dated(name(path.parent()?)).0 == show;
     (direct
@@ -437,7 +440,8 @@ pub fn episode(path: &Path, anime: bool) -> Option<(Entry, String, Option<i32>)>
         })
     {
         let series = c.get(1)?.as_str();
-        let raw = anime_dash(path, series, c[2].parse().ok()?, &mut entry)?;
+        let number = i32::from(episode_number(&c[2])?);
+        let raw = anime_dash(path, series, number, &mut entry)?;
         marked = entry.season.is_some_and(|season| season > 0);
         raw.to_owned()
     } else {
@@ -504,6 +508,25 @@ mod tests {
             assert!(episode(Path::new(file), false).is_none());
         }
     }
+
+    #[test]
+    fn files_and_releases_agree_on_episode_tokens() {
+        for name in ["Quay.S02E08-E09.mkv", "Quay.2x08-09.mkv"] {
+            let file = episode(Path::new(name), false).unwrap().0;
+            let release = crate::read(name, crate::Kind::Series);
+            assert_eq!(file.season, Some(2));
+            assert_eq!(release.seasons, [2]);
+            assert_eq!(file.episodes, [8, 9]);
+            assert_eq!(release.episodes, [8, 9]);
+        }
+        let name = "Silver Buoys - 0137v2.mkv";
+        let file = episode(Path::new(name), true).unwrap().0;
+        let release = crate::read(name, crate::Kind::Anime);
+        assert_eq!(file.absolute, Some(137));
+        assert_eq!(release.absolute, [137]);
+        assert_eq!(release.version, 2);
+    }
+
     #[test]
     fn a_library_keeps_the_extra_absolute_number_for_anime_placement() {
         let name = "86 Silver Buoys - S01E03 - 003.mkv";

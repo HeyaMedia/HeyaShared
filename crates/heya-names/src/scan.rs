@@ -48,6 +48,15 @@ pub(super) fn years(text: &str) -> impl Iterator<Item = Match<'_>> {
     YEAR.find_iter(text)
 }
 
+/// A single season, episode or absolute number. The surrounding marker and
+/// version have already been separated from the digits by the reader.
+pub(super) fn episode_number(token: &str) -> Option<u16> {
+    if token.len() > 4 || !token.as_bytes().first()?.is_ascii_digit() {
+        return None;
+    }
+    token.parse().ok()
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum NumberList {
     Release,
@@ -59,6 +68,9 @@ impl NumberList {
     /// at most four digits per number. Release packs also allow spaces and `~`.
     pub(super) fn expand(self, text: &str) -> Option<Vec<u16>> {
         static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"(?i)([-~]?)[ ex]*(\d+)"));
+        if let Some(number) = episode_number(text) {
+            return Some(vec![number]);
+        }
         let mut all = Vec::new();
         for found in NUMBER.captures_iter(text) {
             let Ok(number) = found[2].parse::<u16>() else {
