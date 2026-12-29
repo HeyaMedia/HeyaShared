@@ -6,6 +6,7 @@
 //! `Proper` or `French`, count only behind it.
 mod album;
 mod episodes;
+pub mod library;
 pub mod place;
 mod tags;
 
