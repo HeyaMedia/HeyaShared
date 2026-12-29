@@ -8,6 +8,7 @@ mod album;
 mod episodes;
 pub mod library;
 pub mod place;
+mod scan;
 mod tags;
 
 pub use album::{Album, Medium, album};
@@ -190,9 +191,15 @@ fn tidy(title: &str) -> String {
 /// The last year before the technical words. A year at the very start is a
 /// title, as in `1917 2019`.
 fn year(flat: &str, name: &str, before: usize) -> Option<(usize, usize, u16)> {
-    static YEAR: LazyLock<Regex> = LazyLock::new(|| pattern(r"\b(?:18[89]|19\d|20[0-4])\d\b"));
-    let all: Vec<_> = YEAR
-        .find_iter(flat)
+    let all: Vec<_> = scan::years(flat)
+        // Release years run from 1880 through 2049. The original expression
+        // accepts Unicode decimal digits after these prefixes.
+        .filter(|y| {
+            matches!(
+                y.as_str().as_bytes(),
+                [b'1', b'8', b'8' | b'9', ..] | [b'1', b'9', ..] | [b'2', b'0', b'0'..=b'4', ..]
+            )
+        })
         .filter(|y| {
             let around = |at: Option<char>| at.is_none_or(|c| c == ' ' || c == '-');
             around(flat[..y.start()].chars().next_back()) && around(flat[y.end()..].chars().next())

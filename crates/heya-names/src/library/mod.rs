@@ -8,6 +8,7 @@ pub use video::edition;
 
 use std::{collections::HashMap, path::Path, sync::LazyLock};
 
+use crate::pattern;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,10 +115,6 @@ impl Local {
     }
 }
 
-fn pattern(value: &str) -> Regex {
-    Regex::new(value).expect("static scanner pattern")
-}
-
 fn name(path: &Path) -> &str {
     path.file_name()
         .and_then(|v| v.to_str())
@@ -131,14 +128,21 @@ pub fn stem(path: &Path) -> &str {
 }
 
 fn dated(value: &str) -> (&str, Option<i32>) {
-    static YEAR: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"(?:[ ._(\[]|^)((?:18|19|20)[0-9]{2})\b"));
-    let Some(c) = YEAR.captures_iter(value).last() else {
+    let last = crate::scan::years(value)
+        .filter(|year| {
+            let prefix = &value[..year.start()];
+            year.as_str().is_ascii()
+                && (prefix.is_empty() || prefix.ends_with([' ', '.', '_', '(', '[']))
+        })
+        .last();
+    let Some(year) = last else {
         return (value.trim(), None);
     };
+    // Only the delimiter immediately before the year belongs to the match.
+    let title = &value[..year.start().saturating_sub(1)];
     (
-        value[..c.get(0).unwrap().start()].trim_end_matches([' ', '.', '_', '-']),
-        c[1].parse().ok(),
+        title.trim_end_matches([' ', '.', '_', '-']),
+        year.as_str().parse().ok(),
     )
 }
 
@@ -876,6 +880,17 @@ pub fn season_folder(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn library_dates_can_start_a_name_and_cover_older_books() {
+        assert_eq!(dated("1852"), ("", Some(1852)));
+        assert_eq!(dated("Glass Reef [1852]"), ("Glass Reef", Some(1852)));
+        assert_eq!(crate::read("Glass.Reef.1852", crate::Kind::Film).year, None);
+        // Library paths take the last year. Releases prefer a bracketed year.
+        let name = "Glass Reef (1998) 2005";
+        assert_eq!(dated(name).1, Some(2005));
+        assert_eq!(crate::read(name, crate::Kind::Film).year, Some(1998));
+    }
+
     #[test]
     fn authors_and_chapters() {
         let path = Path::new("E.D. Shoal/The Glass Reef (1937)/Part 2.mp3");
