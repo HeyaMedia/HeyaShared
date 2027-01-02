@@ -1,6 +1,6 @@
 # HeyaShared
 
-The Rust crates that the parts of [Heya](https://heya.media) share: the [app](https://github.com/HeyaMedia/HeyaClient), the [server](https://github.com/HeyaMedia/HeyaServer) and the metadata service. What two of them need is written once, here.
+The Rust crates that the parts of [Heya](https://heya.media) share, such as the [app](https://github.com/HeyaMedia/HeyaClient) and the [server](https://github.com/HeyaMedia/HeyaServer). What two of them need is written once, here.
 
 | Crate | What it does |
 | --- | --- |
@@ -45,6 +45,10 @@ cargo clippy --workspace --all-targets -- -D warnings
 `heya-audio` needs `-p heya-audio --features device` for all of its tests.
 
 Run `git config core.hooksPath .githooks` once. Then Git looks for secrets, private files and sound files before each commit and push. It needs [Gitleaks](https://github.com/gitleaks/gitleaks) 8.
+
+## Help
+
+[Contribute](CONTRIBUTING.md) explains how to test a change and send it.
 
 ## License
 
