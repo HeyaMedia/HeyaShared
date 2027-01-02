@@ -6,7 +6,7 @@ use crate::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
-pub(super) fn same_title(ours: &str, theirs: &str) -> bool {
+pub fn same_title(ours: &str, theirs: &str) -> bool {
     let (mine, other) = (unguested(ours), unguested(theirs));
     plain(ours) == plain(theirs)
         || mine == other
@@ -81,7 +81,7 @@ fn name(title: &str) -> String {
 }
 /// Whether one of the release's artists, or its whole credit, is a name in the
 /// tag or starts with one as a whole word.
-fn credited(tag: &str, release: &BarcodeRelease) -> bool {
+pub fn credited(tag: &str, release: &BarcodeRelease) -> bool {
     let words = |name: &str| {
         name.split(|c: char| !c.is_alphanumeric())
             .filter(|word| !word.is_empty())
@@ -103,7 +103,7 @@ fn credited(tag: &str, release: &BarcodeRelease) -> bool {
 }
 
 /// Whether every file has its own song, by title and by length within a tenth.
-fn holds(ours: &[(String, Option<i64>)], theirs: &[EditionSong]) -> bool {
+pub fn holds(ours: &[(String, Option<i64>)], theirs: &[EditionSong]) -> bool {
     let mut used = HashSet::new();
     ours.iter().all(|(title, length)| {
         let Some(length) = *length else {
@@ -147,19 +147,26 @@ pub fn by_barcode(folder: &Folder, candidates: &[BarcodeRelease]) -> Option<Uuid
             fitting.push((release, &edition.songs));
         }
     }
-    let (first, list) = fitting.first()?;
-    let titles = |songs: &[EditionSong]| songs.iter().map(|s| plain(&s.title)).collect::<Vec<_>>();
-    let target = if fitting.len() == 1 {
-        first.id
-    } else {
-        let same = fitting
+    barcode_target(
+        fitting
             .iter()
-            .all(|(release, songs)| release.group == first.group && titles(songs) == titles(list));
-        match first.group {
-            Some(group) if same => group,
-            _ => return None,
+            .map(|(r, list)| (r.id, r.group, list.as_slice())),
+    )
+}
+
+/// Select one release or the common group of otherwise identical barcode results.
+pub fn barcode_target<'a>(
+    mut releases: impl Iterator<Item = (Uuid, Option<Uuid>, &'a [EditionSong])>,
+) -> Option<Uuid> {
+    let (first, group, list) = releases.next()?;
+    let titles = |songs: &[EditionSong]| songs.iter().map(|s| plain(&s.title)).collect::<Vec<_>>();
+    let mut target = first;
+    for (_, other, songs) in releases {
+        if group != other || titles(songs) != titles(list) {
+            return None;
         }
-    };
+        target = group?;
+    }
     Some(target)
 }
 
