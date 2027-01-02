@@ -29,8 +29,27 @@ const TICK: Duration = Duration::from_millis(10);
 /// half a minute. One that is away gets them until the listener moves on.
 const BROKEN_TRIES: u32 = 10;
 
+/// The player and the native app use ring for HTTPS. Set it on each agent so
+/// a server embedding this crate can choose its own process-wide provider.
+pub fn agent_builder() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
+    #[expect(deprecated, reason = "the app ships ring and has no AWS-LC toolchain")]
+    let provider = rustls::crypto::ring::default_provider();
+    let tls = ureq::tls::TlsConfig::builder()
+        .unversioned_rustls_crypto_provider(provider.into())
+        .build();
+    ureq::Agent::config_builder().tls_config(tls)
+}
+
+#[test]
+fn the_player_has_its_own_tls_provider_and_checks_server_certificates() {
+    let tls = AGENT.config().tls_config();
+    assert!(tls.unversioned_rustls_crypto_provider().is_some());
+    assert!(matches!(tls.root_certs(), ureq::tls::RootCerts::WebPki));
+    assert!(!tls.disable_verification());
+}
+
 static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
-    ureq::Agent::config_builder()
+    agent_builder()
         .timeout_connect(Some(Duration::from_secs(10)))
         .http_status_as_error(false)
         .max_redirects(0)
