@@ -7,15 +7,15 @@ use std::{cmp::Reverse, collections::HashSet};
 use uuid::Uuid;
 /// How well one edition is the files.
 #[derive(Clone, Copy, Default)]
-struct Score {
+pub struct Score {
     /// Our songs on it at their length.
-    fitting: usize,
+    pub fitting: usize,
     /// How far its number of songs is from ours.
-    apart: usize,
+    pub apart: usize,
     /// Songs on the same disc and position.
-    placed: usize,
+    pub placed: usize,
     /// Sum of the length differences in milliseconds.
-    off: i64,
+    pub off: i64,
 }
 
 impl Score {
@@ -64,7 +64,7 @@ fn score(ours: &[Song], edition: &ReleaseEdition) -> Score {
 }
 
 /// What the files' tags say of their edition.
-struct Tags(Vec<(String, String)>);
+pub struct Tags(pub Vec<(String, String)>);
 
 impl Tags {
     fn any(&self, keys: &[&str], value: Option<&str>) -> bool {
@@ -133,7 +133,7 @@ fn folded(title: &str) -> String {
 impl Tags {
     /// How much the files say that they are this edition: its ID or barcode,
     /// or its name in their album title.
-    fn naming(&self, edition: &ReleaseEdition) -> i32 {
+    pub fn naming(&self, edition: &ReleaseEdition) -> i32 {
         let albums: Vec<&str> = self
             .0
             .iter()
@@ -175,7 +175,7 @@ impl Tags {
 /// Whether an album stays on the release that it is bound to, rather than take
 /// another one that the files fit. It changes only for more of our songs or
 /// for what the files name.
-fn stays(
+pub fn stays(
     tags: &Tags,
     ours: usize,
     (bound, held): (&ReleaseEdition, Score),
@@ -295,18 +295,28 @@ pub fn choose(folder: &Folder, record: &Candidate) -> EditionChoice {
                 .ok()
                 .filter(|id| (1..=8).contains(&id.get_version_num()))
         });
+    select(&folder.files, record, tagged, &tags)
+}
+
+/// Choose from the supplied edition lists using the original tag values.
+pub fn select(
+    ours: &[Song],
+    record: &Candidate,
+    tagged: Option<Uuid>,
+    tags: &Tags,
+) -> EditionChoice {
     let group = record.is_group;
     let bound = record.id;
-    let ours = &folder.files;
+
     let present = if group { tagged } else { Some(bound) };
-    let mut verdict = judge(ours, &record.editions, present, tagged, &tags);
+    let mut verdict = judge(ours, &record.editions, present, tagged, tags);
     let current = record.editions.iter().find(|e| e.id == bound);
     if let (Some(best), Some(current), false) = (verdict.best, current, group)
         && matches!(verdict.state, "all" | "most")
         && best.0.id != bound
     {
         let held = score(ours, current);
-        if stays(&tags, ours.len(), (current, held), best) {
+        if stays(tags, ours.len(), (current, held), best) {
             verdict.best = Some((current, held));
             verdict.state = state(held.fitting, ours.len());
         }

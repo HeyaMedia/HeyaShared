@@ -9,3 +9,7 @@ pub use crate::release::{held, on_release, same_title};
 
 pub use crate::acoustic::{Assessment, Local, Verdict, assess, judge as fingerprint};
 pub use crate::release::{barcode_target, credited as barcode_credit, holds as barcode_holds};
+
+pub use crate::edition::{
+    Score as EditionScore, Tags as EditionTags, select as select_edition, stays as edition_stays,
+};
