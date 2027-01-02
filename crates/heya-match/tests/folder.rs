@@ -361,3 +361,27 @@ fn a_withdrawn_tag_no_longer_blocks_a_listed_recording() {
         Outcome::Match(FIRST)
     );
 }
+
+#[test]
+fn identical_barcode_releases_can_name_their_group() {
+    let (mut folder, mut first) = fixture();
+    folder.files[0].tags.barcode = "12345670".into();
+    first.id = RELEASE;
+    first.group = Some(GROUP);
+    first.is_group = false;
+    first.title = "Mica Dust".into();
+    first.editions[0].barcode = Some("12345670".into());
+    let mut second = first.clone();
+    second.id = Uuid::from_u128(103);
+    second.editions[0].id = second.id;
+    let decision = match_folder(&folder, &[first.clone(), second.clone()]);
+    assert_eq!(result(&decision.album), (Outcome::Match(GROUP), "barcode"));
+    assert_eq!(decision.edition.id, Some(RELEASE));
+    assert!(decision.edition.tied);
+    assert_eq!(decision.songs[0].outcome, Outcome::Match(FIRST));
+    second.group = None;
+    assert!(!matches!(
+        match_folder(&folder, &[first, second]).album.outcome,
+        Outcome::Match(_)
+    ));
+}

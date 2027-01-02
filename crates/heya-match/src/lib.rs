@@ -22,29 +22,8 @@ const RULES_VERSION: u32 = 1;
 #[must_use]
 pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
     let mut album = storefront::album(folder, candidates);
-    let group;
-    let record = match album.outcome {
-        Outcome::Match(id) => {
-            if let Some(record) = candidates.iter().find(|r| r.id == id) {
-                Some(record)
-            } else {
-                // Several barcode releases with identical lists can identify their group.
-                group = Candidate {
-                    id,
-                    is_group: true,
-                    title: evidence::album_name(folder).into(),
-                    editions: candidates
-                        .iter()
-                        .filter(|r| r.group == Some(id))
-                        .flat_map(|r| r.editions.iter().cloned())
-                        .collect(),
-                    ..Default::default()
-                };
-                Some(&group)
-            }
-        }
-        _ => None,
-    };
+    let selected = selected_record(folder, candidates, album.outcome);
+    let record = selected.as_deref();
     let edition = match record {
         Some(record) => edition::choose(folder, record),
         None => EditionChoice {
@@ -62,7 +41,48 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
     {
         album = Answer::matched(id, "better_edition");
     }
-    let lists = record.map(|r| listed::Lists::new(folder, r, &edition));
+
+    let songs = recordings(folder, &album, record, &edition);
+    Decision {
+        rules_version: RULES_VERSION,
+        album,
+        edition,
+        songs,
+    }
+}
+
+fn selected_record<'a>(
+    folder: &Folder,
+    candidates: &'a [Candidate],
+    outcome: Outcome,
+) -> Option<std::borrow::Cow<'a, Candidate>> {
+    use std::borrow::Cow;
+    let Outcome::Match(id) = outcome else {
+        return None;
+    };
+    if let Some(record) = candidates.iter().find(|r| r.id == id) {
+        return Some(Cow::Borrowed(record));
+    }
+    // Several barcode releases with identical lists can identify their group.
+    Some(Cow::Owned(Candidate {
+        id,
+        is_group: true,
+        title: evidence::album_name(folder).into(),
+        editions: candidates
+            .iter()
+            .filter(|r| r.group == Some(id))
+            .flat_map(|r| r.editions.iter().cloned())
+            .collect(),
+        ..Default::default()
+    }))
+}
+fn recordings(
+    folder: &Folder,
+    album: &Answer,
+    record: Option<&Candidate>,
+    edition: &EditionChoice,
+) -> Vec<Answer> {
+    let lists = record.map(|r| listed::Lists::new(folder, r, edition));
     let mut taken: HashMap<Uuid, Vec<&File>> = HashMap::new();
     for file in &folder.files {
         if let Some(current) = &file.current {
@@ -72,19 +92,9 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
     let mut songs = Vec::with_capacity(folder.files.len());
     for file in &folder.files {
         let mut answer = if let (Some(record), Some(lists)) = (record, &lists) {
-            song(folder, file, record, &edition, lists, &taken)
-        } else if album.reasons.contains(&"missing_lengths_and_list") {
-            Answer::review("missing_lengths_and_list")
-        } else if let Some(record) = &file.current {
-            Answer::matched(record.id, if file.manual { "manual" } else { "current" })
-        } else if let Some(answer) = tagged(folder, file, &Candidate::default()) {
-            answer
-        } else if let Some(id) = storefront::without_notes(file) {
-            Answer::matched(id, "only_candidate")
-        } else if album.outcome == Outcome::Review {
-            Answer::review("album_review")
+            song(folder, file, record, edition, lists, &taken)
         } else {
-            Answer::none("no_album")
+            without_album(folder, file, album)
         };
         if answer.outcome == Outcome::Nothing && !file.fingerprints.is_empty() {
             answer = acoustic::choose(folder, record, file);
@@ -98,11 +108,21 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
         }
         songs.push(answer);
     }
-    Decision {
-        rules_version: RULES_VERSION,
-        album,
-        edition,
-        songs,
+    songs
+}
+fn without_album(folder: &Folder, file: &File, album: &Answer) -> Answer {
+    if album.reasons.contains(&"missing_lengths_and_list") {
+        Answer::review("missing_lengths_and_list")
+    } else if let Some(record) = &file.current {
+        Answer::matched(record.id, if file.manual { "manual" } else { "current" })
+    } else if let Some(answer) = tagged(folder, file, &Candidate::default()) {
+        answer
+    } else if let Some(id) = storefront::without_notes(file) {
+        Answer::matched(id, "only_candidate")
+    } else if album.outcome == Outcome::Review {
+        Answer::review("album_review")
+    } else {
+        Answer::none("no_album")
     }
 }
 
