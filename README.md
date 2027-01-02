@@ -8,6 +8,7 @@ The Rust crates that the parts of [Heya](https://heya.media) share, such as the 
 | [`heya-audio`](crates/heya-audio/README.md) | Beats, mixing, equalizer, loudness and a whole player |
 | [`heya-files`](crates/heya-files/README.md) | Folders with media files, on this computer or in an SMB share |
 | [`heya-keys`](crates/heya-keys/README.md) | Seals saved passwords and tokens with a key in a private file |
+| [`heya-match`](crates/heya-match/README.md) | Matches a folder of songs to an album, edition and recordings |
 | [`heya-media`](crates/heya-media/README.md) | What media files, their tags and the files beside them say |
 | [`heya-names`](crates/heya-names/README.md) | Reads release names and matches episodes against a catalogue |
 | [`heya-scan`](crates/heya-scan/README.md) | Rules for a scan: the same file, the same folder, and too much gone at once |
