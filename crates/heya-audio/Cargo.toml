@@ -24,7 +24,8 @@ rubato = { version = "5.0.1", optional = true }
 symphonia = { version = "0.6.1", optional = true, default-features = false, features = ["all-meta", "aac", "adpcm", "aiff", "alac", "caf", "flac", "isomp4", "mkv", "mp1", "mp2", "mp3", "ogg", "pcm", "vorbis", "wav"] }
 symphonia-adapter-libopus = { version = "0.3.0", optional = true }
 symphonia-common = { version = "0.6.1", optional = true }
-ureq = { version = "~3.5.2", optional = true, default-features = false, features = ["rustls"] }
+# Review TLS provider changes with the client before moving to another minor release.
+ureq = { version = "~3.6.1", optional = true, default-features = false, features = ["rustls"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))'.dependencies]
 cpal = { version = "0.18.2", optional = true }
