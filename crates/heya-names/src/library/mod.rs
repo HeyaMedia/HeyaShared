@@ -13,6 +13,11 @@ use regex::Regex;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Which rules `identify` has. Raise it with every change that lets it read a
+/// name that it could not read before. Programs then try the files again that
+/// they have no title for.
+pub const REVISION: u32 = 2;
+
 type Ids = std::collections::BTreeMap<String, String>;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
