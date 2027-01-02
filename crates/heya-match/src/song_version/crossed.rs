@@ -12,7 +12,7 @@ use uuid::Uuid;
 /// title excuses a record that says it, unless a song there says it itself: an
 /// album "Live Edition" can hold the studio songs beside the concert's. Only
 /// "live" also speaks for a bare file, as on a concert album.
-pub(super) fn sides(
+pub fn sides(
     title: &str,
     album: &str,
     songs: &[String],
@@ -30,7 +30,7 @@ pub(super) fn sides(
 }
 
 /// Whether a record is of another version than the file.
-pub(super) fn crossed(
+pub fn crossed(
     file: &BTreeSet<Word>,
     record: &BTreeSet<Word>,
     ours_ms: i64,
@@ -52,14 +52,14 @@ fn plain_words(text: &str) -> String {
     )
 }
 
-fn dj_release(album: &str) -> bool {
+pub fn dj_release(album: &str) -> bool {
     let album = plain_words(album);
     [" dj mix ", " mixed by ", " continuous mix "]
         .iter()
         .any(|mark| album.contains(mark))
 }
 
-fn live_album(album: &str, release_type: &str, songs: &[String]) -> bool {
+pub fn live_album(album: &str, release_type: &str, songs: &[String]) -> bool {
     let named = album.to_lowercase();
     if songs
         .iter()
@@ -103,6 +103,35 @@ fn two_takes(album: &Candidate, title: &str) -> bool {
     })
 }
 
+/// The unique take that fits a song assigned to the wrong shared recording.
+pub fn replacement<'a>(
+    title: &str,
+    album_title: &str,
+    duration_ms: i64,
+    ours: &BTreeSet<Word>,
+    current: Uuid,
+    versions: &'a [Recording],
+) -> Option<&'a Recording> {
+    let stem = parts(title).0;
+    let fitting = versions
+        .iter()
+        .filter(|one| one.id != current)
+        .filter(|one| one.duration_ms.is_some_and(|ms| same_cut(duration_ms, ms)))
+        .filter(|one| letters(parts(&one.title).0) == letters(stem))
+        .filter(|one| dj_release(album_title) || !plain_words(&one.note).contains(" dj mix "))
+        .filter(|one| {
+            agreement(ours, &words(&format!("{} ({})", one.title, one.note))) == Agreement::Same
+        })
+        .collect();
+    let joined = takes::joined(fitting);
+    let [take] = joined.as_slice() else {
+        return None;
+    };
+    take.iter()
+        .find(|r| takes::on_album(r, album_title))
+        .or_else(|| take.first())
+        .copied()
+}
 pub(super) fn check(
     folder: &Folder,
     album: &Candidate,
@@ -131,28 +160,17 @@ pub(super) fn check(
     {
         return None;
     }
-    let stem = parts(title).0;
-    let fitting = file
-        .versions
-        .iter()
-        .filter(|one| one.id != current.id)
-        .filter(|one| one.duration_ms.is_some_and(|ms| same_cut(duration_ms, ms)))
-        .filter(|one| letters(parts(&one.title).0) == letters(stem))
-        .filter(|one| dj_release(album_title) || !plain_words(&one.note).contains(" dj mix "))
-        .filter(|one| {
-            agreement(&ours, &words(&format!("{} ({})", one.title, one.note))) == Agreement::Same
-        })
-        .collect();
-    let joined = takes::joined(fitting);
-    if let [take] = joined.as_slice()
-        && let Some(new) = take
-            .iter()
-            .find(|r| takes::on_album(r, album_title))
-            .or_else(|| take.first())
-        && (!live_album(album_title, &album.release_type, &beside)
-            || words(&format!("{} [{}]", new.title, new.note)).contains(&Word::Live)
-            || two_takes(album, title)
-            || at_place(album, file, new.id, duration_ms))
+    if let Some(new) = replacement(
+        title,
+        album_title,
+        duration_ms,
+        &ours,
+        current.id,
+        &file.versions,
+    ) && (!live_album(album_title, &album.release_type, &beside)
+        || words(&format!("{} [{}]", new.title, new.note)).contains(&Word::Live)
+        || two_takes(album, title)
+        || at_place(album, file, new.id, duration_ms))
     {
         return Some(Answer::matched(new.id, reason::CROSSED_VERSIONS));
     }

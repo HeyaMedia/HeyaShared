@@ -73,7 +73,7 @@ fn entry(one: &RecordingVersion) -> (String, String) {
 }
 
 /// Join the entries of each recording, as one can be entered more than once.
-pub(super) fn joined(mut found: Vec<&RecordingVersion>) -> Vec<Vec<&RecordingVersion>> {
+pub fn joined(mut found: Vec<&RecordingVersion>) -> Vec<Vec<&RecordingVersion>> {
     found.sort_by_cached_key(|one| (entry(one), one.duration_ms, one.id));
     let mut takes: Vec<Vec<&RecordingVersion>> = Vec::new();
     for one in found {
@@ -117,13 +117,13 @@ fn album(title: &str) -> (String, BTreeSet<String>) {
 }
 
 /// Whether a recording is on an album with this title.
-pub(super) fn on_album(one: &RecordingVersion, title: &str) -> bool {
+pub fn on_album(one: &RecordingVersion, title: &str) -> bool {
     let wanted = album(title);
     one.albums.iter().any(|a| album(a) == wanted)
 }
 
 /// The same, where the titles need only agree before a dash or a bracket.
-pub(super) fn near_album(one: &RecordingVersion, title: &str) -> bool {
+pub fn near_album(one: &RecordingVersion, title: &str) -> bool {
     let wanted = plain(parts(title).0);
     on_album(one, title) || one.albums.iter().any(|a| plain(parts(a).0) == wanted)
 }
@@ -131,24 +131,21 @@ pub(super) fn near_album(one: &RecordingVersion, title: &str) -> bool {
 /// Where a recording stands: on the compared edition of the file's album, and on
 /// an album with its title. The second is not known of each recording.
 #[derive(Clone, Copy)]
-pub(super) struct Place {
+pub struct Place {
     pub listed: bool,
     pub titled: Option<bool>,
 }
 
 /// Whether a song would leave the album of its file. What is not known speaks
 /// against the move.
-pub(super) fn leaves(from: Place, to: Place) -> bool {
+pub fn leaves(from: Place, to: Place) -> bool {
     let stays = to.listed || to.titled == Some(true);
     !stays && (from.listed || from.titled != Some(false))
 }
 
 /// The one take of the song that the file names. Of several entries, one on
 /// an album with the title of the file's album comes first.
-pub(super) fn take<'a>(
-    file: &File,
-    others: &'a [RecordingVersion],
-) -> Option<&'a RecordingVersion> {
+pub fn take<'a>(file: &File, others: &'a [RecordingVersion]) -> Option<&'a RecordingVersion> {
     let off = (file.duration_ms - file.record_ms).abs();
     let ours = words(&format!("{} {}", file.title, file.album));
     let record = words(&format!("{} {}", file.record_title, file.record_note));

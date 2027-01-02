@@ -7,7 +7,7 @@ use crate::versions::{Agreement, Rule, Word, agreement, same_cut, same_names, wo
 use std::collections::BTreeSet;
 
 /// What is known of a file and of the record it has.
-pub(super) struct File<'a> {
+pub struct File<'a> {
     pub title: &'a str,
     pub album: &'a str,
     pub duration_ms: i64,
@@ -63,7 +63,7 @@ fn differ(file: &File, title: &str, note: &str) -> Agreement {
 
 impl File<'_> {
     /// Whether the record that the file has names another version.
-    pub(super) fn disagrees(&self) -> bool {
+    pub fn disagrees(&self) -> bool {
         matches!(
             differ(self, self.record_title, self.record_note),
             Agreement::Other | Agreement::Unsure
@@ -73,7 +73,7 @@ impl File<'_> {
     /// Whether the record is of another version, so that its place on an album
     /// is not the file's. A live recording has its place on a live album whose
     /// title does not say so.
-    pub(super) fn holds_other(&self) -> bool {
+    pub fn holds_other(&self) -> bool {
         let ours = named(self.title);
         let known = words(&format!("{} {}", self.title, self.album));
         let mut theirs = named(self.record_title);
@@ -90,7 +90,7 @@ impl File<'_> {
     /// Whether a recording fits the file and is clearly better than the one it
     /// has: the same title, version and mix, a length that fits and is at
     /// least three seconds and half nearer.
-    pub(super) fn better(&self, title: &str, note: &str, length_ms: i64) -> bool {
+    pub fn better(&self, title: &str, note: &str, length_ms: i64) -> bool {
         if !same_cut(self.duration_ms, length_ms)
             || letters(parts(title).0) != letters(parts(self.title).0)
             || differ(self, title, note) != Agreement::Same

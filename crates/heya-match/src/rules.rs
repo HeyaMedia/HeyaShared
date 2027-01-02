@@ -30,3 +30,11 @@ pub mod listed {
         offered_by, own_place, supported, titled,
     };
 }
+
+/// Compare alternative versions without doing a lookup.
+pub mod version {
+    pub use crate::song_version::crossed::{crossed, dj_release, live_album, replacement, sides};
+    pub use crate::song_version::rules::File;
+    pub use crate::song_version::takes::{Place, joined, leaves, near_album, on_album, take};
+    pub use crate::song_version::{Search, letters, on_named_album, parts};
+}

@@ -1,7 +1,7 @@
 //! Replace a matched song only when another version fits clearly better.
-mod crossed;
-mod rules;
-mod takes;
+pub mod crossed;
+pub mod rules;
+pub mod takes;
 use crate::reason;
 use crate::{
     Answer, Candidate, EditionChoice, File, Folder, Recording,
@@ -10,7 +10,7 @@ use crate::{
 };
 use std::collections::HashSet;
 use uuid::Uuid;
-fn parts(title: &str) -> (&str, Vec<String>) {
+pub fn parts(title: &str) -> (&str, Vec<String>) {
     const USUAL: [&str; 6] = [
         "originalmix",
         "original",
@@ -41,7 +41,7 @@ fn parts(title: &str) -> (&str, Vec<String>) {
     }
 }
 
-fn letters(text: &str) -> String {
+pub fn letters(text: &str) -> String {
     text.chars()
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
@@ -81,6 +81,31 @@ fn shifted(folder: &Folder, sign: i64) -> bool {
             > offsets.len()
 }
 
+/// Which sources can provide a better recording, in addition to the file position.
+pub struct Search {
+    pub allowed: bool,
+    pub named: bool,
+    pub store: bool,
+    pub others: bool,
+    pub usual: bool,
+}
+impl Search {
+    pub fn new(facts: &rules::File, searched: bool, judged: bool, shifted: bool) -> Self {
+        let differs = facts.disagrees();
+        let off = facts.duration_ms.abs_diff(facts.record_ms);
+        let far = off > (facts.duration_ms.unsigned_abs() / 10).max(FAR_MS);
+        let usual = differs || far && !searched;
+        let allowed = (differs || searched || far || judged)
+            && (differs || !shifted || off <= SAME_ENTRY_MS || off > FAR_MS);
+        Self {
+            allowed,
+            named: differs || judged && !searched,
+            store: differs || searched,
+            others: usual || far,
+            usual,
+        }
+    }
+}
 pub fn check(
     folder: &Folder,
     album: &Candidate,
@@ -112,11 +137,6 @@ pub fn check(
         record_ms,
         concert: concert(folder),
     };
-    let differs = facts.disagrees();
-    let searched = file.ids.contains_key("musicbrainz") && file.ids.contains_key("deezer");
-    let off = ms.abs_diff(record_ms);
-    let far = off > (ms.unsigned_abs() / 10).max(FAR_MS);
-    let judged = matches!(edition.fit, "all" | "most");
     let keep = || Answer::matched(current.id, reason::VERSION_DIFFERS);
     let listed = album
         .editions
@@ -165,12 +185,14 @@ pub fn check(
             keep()
         };
     }
-    if !(differs || searched || far || judged)
-        || !differs
-            && off > SAME_ENTRY_MS
-            && off <= FAR_MS
-            && shifted(folder, (record_ms - ms).signum())
-    {
+
+    let search = Search::new(
+        &facts,
+        file.ids.contains_key("musicbrainz") && file.ids.contains_key("deezer"),
+        matches!(edition.fit, "all" | "most"),
+        shifted(folder, (record_ms - ms).signum()),
+    );
+    if !search.allowed {
         return keep();
     }
     for id in listed
@@ -187,7 +209,7 @@ pub fn check(
         }
     }
     let stem = letters(parts(&file.title).0);
-    if differs || judged && !searched {
+    if search.named {
         let named: Vec<_> = listed
             .iter()
             .filter(|t| {
@@ -201,7 +223,7 @@ pub fn check(
             return Answer::matched(*only, reason::VERSION_TITLE);
         }
     }
-    if (differs || searched)
+    if search.store
         && let Some(number) = file.ids.get("deezer")
         && let Some(r) = file
             .versions
@@ -211,9 +233,8 @@ pub fn check(
     {
         return Answer::matched(r.id, reason::VERSION_STORE);
     }
-    let usual = differs || far && !searched;
-    if (usual || far)
-        && let Some(id) = other(&facts, &file.versions, current, usual)
+    if search.others
+        && let Some(id) = other(&facts, &file.versions, current, search.usual)
         && may_move(id)
     {
         return Answer::matched(id, reason::VERSION_TAKE);
@@ -221,12 +242,7 @@ pub fn check(
     keep()
 }
 
-fn other(
-    song: &rules::File,
-    versions: &[Recording],
-    current: &Recording,
-    usual: bool,
-) -> Option<Uuid> {
+pub fn on_named_album(song: &rules::File, versions: &[Recording]) -> Option<Uuid> {
     let candidates = versions;
     let (stem, versions) = parts(song.title);
 
@@ -242,13 +258,23 @@ fn other(
             letters(theirs) == letters(stem) && versions.iter().all(|v| named.contains(v))
         })
         .collect();
-    if usual
-        && let [only] = takes::joined(fitting).as_slice()
+    if let [only] = takes::joined(fitting).as_slice()
         && let Some(one) = only.iter().find(|r| takes::on_album(r, song.album))
     {
         return Some(one.id);
     }
-    let one = takes::take(song, candidates)?;
+    None
+}
+fn other(
+    song: &rules::File,
+    versions: &[Recording],
+    current: &Recording,
+    usual: bool,
+) -> Option<Uuid> {
+    if usual && let Some(id) = on_named_album(song, versions) {
+        return Some(id);
+    }
+    let one = takes::take(song, versions)?;
 
     current
         .artists
