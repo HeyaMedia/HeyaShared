@@ -121,6 +121,19 @@ impl std::fmt::Display for Stopped {
 
 impl std::error::Error for Stopped {}
 
+/// The program ran to its end and could not do its work. These are the last
+/// lines that it wrote.
+#[derive(Debug)]
+pub struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// Where a standstill watch guards the reading, the tool has no limit of its own.
 fn unwatched(budget: Duration) -> Duration {
     if heya_files::standstill::watched() {
@@ -183,7 +196,12 @@ pub async fn output_or_reason(
             let log = String::from_utf8_lossy(&log);
             let mut lines: Vec<_> = log.lines().rev().take(3).collect();
             lines.reverse();
-            anyhow::bail!("media tool {status}: {}", lines.join(" | "));
+            let why = format!("media tool {status}: {}", lines.join(" | "));
+            // The system ended it, or there is no such program.
+            if matches!(status.code(), None | Some(126 | 127)) {
+                anyhow::bail!(why);
+            }
+            return Err(Refused(why).into());
         }
         Ok(bytes)
     });
@@ -248,10 +266,26 @@ async fn patient(
     }
 }
 
+/// Why a file cannot be read, by what FFprobe wrote about it.
+fn fault(said: &str) -> &'static str {
+    let cut = [
+        "moov atom not found",
+        "File ended prematurely",
+        "EBML header",
+    ];
+    match cut.iter().any(|sign| said.contains(sign)) {
+        true => "incomplete_media",
+        false => "invalid_media",
+    }
+}
+
 /// Streams, chapters and tags, or an `error`. The names are those of FFprobe.
+/// The errors are `empty_file`, `incomplete_media`, `invalid_media` and
+/// `no_media_stream`. A program that is missing or was stopped says nothing
+/// about the file, so that is an `Err`.
 pub async fn read(tools: &impl Tools, file: &File) -> Result<Value> {
     if file.size() < 16 {
-        return Ok(json!({"error":"invalid_media"}));
+        return Ok(json!({"error":"empty_file"}));
     }
     let audio = file
         .target()
@@ -276,9 +310,21 @@ pub async fn read(tools: &impl Tools, file: &File) -> Result<Value> {
     // which reads as a source that changed.
     let output = patient(tools, ask, blocks(file.target()), SHORT).await;
     input.reached()?;
-    let Some(output) = output.map_err(|error| anyhow::anyhow!("run ffprobe from PATH: {error}"))?
-    else {
-        return Ok(json!({"error":"invalid_media"}));
+    let missing = |error| anyhow::anyhow!("run ffprobe from PATH: {error}");
+    let output = match output.map_err(missing)? {
+        Some(output) => output,
+        // Ask once more before the file is called broken, now for the reason.
+        None => {
+            let again = output_or_reason(tools, ask(false), 4 << 20, SHORT).await;
+            input.reached()?;
+            match again {
+                Ok(output) => output,
+                Err(why) => match why.downcast_ref::<Refused>() {
+                    Some(refused) => return Ok(json!({"error":fault(&refused.0)})),
+                    None => return Err(missing(why)),
+                },
+            }
+        }
     };
     let Ok::<Value, _>(mut value) = serde_json::from_slice(&output) else {
         return Ok(json!({"error":"invalid_media"}));
@@ -414,7 +460,59 @@ mod run_tests {
         let error = run("echo no such codec >&2; exit 1").await.unwrap_err();
         assert!(error.to_string().contains("no such codec"));
         assert!(run("exit 255").await.unwrap_err().is::<Stopped>());
-        assert!(!run("exit 1").await.unwrap_err().is::<Stopped>());
+        assert!(run("exit 1").await.unwrap_err().is::<Refused>());
+        for not_the_file in ["echo lost >&2; exit 127", "echo lost >&2; kill -9 $$"] {
+            let error = run(not_the_file).await.unwrap_err();
+            assert!(!error.is::<Refused>(), "{not_the_file}");
+        }
+    }
+
+    /// Starts a shell instead of FFprobe. It writes down each time.
+    struct Instead(&'static str, std::path::PathBuf);
+
+    impl Tools for Instead {
+        fn command(&self, _: &str) -> Command {
+            shell(&format!(
+                "echo >> '{}'; n=$(wc -l < '{}'); {}",
+                self.1.display(),
+                self.1.display(),
+                self.0
+            ))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_is_broken_only_when_the_program_says_so_twice() {
+        let folder = tempfile::tempdir().unwrap();
+        let base = folder.path().canonicalize().unwrap();
+        let ask = async |script, bytes: usize| {
+            let (file, times) = (base.join("quay.mkv"), base.join("times"));
+            std::fs::write(&file, vec![1; bytes]).unwrap();
+            let _ = std::fs::remove_file(&times);
+            let file = heya_files::Volume::open_path(&file).await.unwrap();
+            read(&Instead(script, times), &file).await
+        };
+        let good = r#"echo '{"streams":[{"codec_type":"video"}]}'"#;
+        assert!(ask(good, 99).await.unwrap().get("error").is_none());
+        // It works the second time.
+        let second = r#"[ $n -eq 1 ] && exit 1; echo '{"streams":[{"codec_type":"video"}]}'"#;
+        assert!(ask(second, 99).await.unwrap().get("error").is_none());
+        for (script, bytes, error) in [
+            (
+                "echo moov atom not found >&2; exit 1",
+                99,
+                "incomplete_media",
+            ),
+            ("echo Invalid data found >&2; exit 1", 99, "invalid_media"),
+            (good, 9, "empty_file"),
+            ("echo '{\"streams\":[]}'", 99, "no_media_stream"),
+        ] {
+            assert_eq!(ask(script, bytes).await.unwrap()["error"], error);
+        }
+        // The system ended it, or there is no such program.
+        for script in ["kill -9 $$", "exit 127"] {
+            assert!(ask(script, 99).await.is_err(), "{script}");
+        }
     }
 
     #[tokio::test]
@@ -431,7 +529,7 @@ mod run_tests {
             .await
             .unwrap();
         std::fs::write(
-            folder.path().join("text.flac"),
+            folder.path().join("text.mkv"),
             "This is no song.\n".repeat(9),
         )
         .unwrap();
@@ -445,7 +543,7 @@ mod run_tests {
         assert!(found["music"].to_string().contains("Ada Lane"));
         let song = open("song.flac").await;
         assert!(verify(&AtOnce, &song.input().await.unwrap()).await.unwrap());
-        let text = read(&AtOnce, &open("text.flac").await).await.unwrap();
-        assert_eq!(text["error"], "invalid_media");
+        let text = read(&AtOnce, &open("text.mkv").await).await.unwrap();
+        assert_eq!(text["error"], "incomplete_media");
     }
 }
