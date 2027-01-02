@@ -1,7 +1,10 @@
 //! A low priority for work that nobody waits for, for the processor and for
 //! the disks. What the system refuses stays as it was. A network share, and a
 //! file system such as ZFS, pay no attention to it.
-use std::{ffi::OsStr, sync::LazyLock};
+use std::{
+    ffi::{OsStr, OsString},
+    sync::LazyLock,
+};
 use tokio::process::Command;
 
 /// Lowers the calling thread for good, and the threads that it starts: without
@@ -34,18 +37,16 @@ pub fn command(program: impl AsRef<OsStr>) -> Command {
 /// starts it ends, also when the program is stopped. So start it from a thread
 /// that stays. Only Linux with `setpriv` has this.
 pub fn tied(program: impl AsRef<OsStr>) -> Option<Command> {
-    static TIED: LazyLock<Option<Vec<&str>>> = LazyLock::new(|| {
-        let mut before = vec!["setpriv", "--pdeathsig", "KILL"];
-        let here = cfg!(target_os = "linux") && starts(&before);
-        here.then(|| {
-            before.extend(LOWERED.iter());
-            before
-        })
+    static TIED: LazyLock<Option<Vec<OsString>>> = LazyLock::new(|| {
+        let linux = cfg!(target_os = "linux");
+        let mut before = usable(linux.then_some(&["setpriv", "--pdeathsig", "KILL"])?)?;
+        before.extend(LOWERED.iter().cloned());
+        Some(before)
     });
     Some(behind(TIED.as_deref()?, program))
 }
 
-fn behind(before: &[&str], program: impl AsRef<OsStr>) -> Command {
+fn behind(before: &[OsString], program: impl AsRef<OsStr>) -> Command {
     let Some((first, rest)) = before.split_first() else {
         return Command::new(program);
     };
@@ -55,7 +56,7 @@ fn behind(before: &[&str], program: impl AsRef<OsStr>) -> Command {
 }
 
 /// What stands before a program to lower it.
-static LOWERED: LazyLock<Vec<&str>> = LazyLock::new(|| {
+static LOWERED: LazyLock<Vec<OsString>> = LazyLock::new(|| {
     let disk: &[&str] = match std::env::consts::OS {
         "linux" => &["ionice", "-c", "2", "-n", "7"],
         "macos" => &["taskpolicy", "-d", "utility"],
@@ -66,17 +67,23 @@ static LOWERED: LazyLock<Vec<&str>> = LazyLock::new(|| {
     } else {
         &[]
     };
-    let usable = [disk, processor].into_iter().filter(|tool| starts(tool));
-    usable.flatten().copied().collect()
+    let tools = [disk, processor].into_iter().filter_map(usable);
+    tools.flatten().collect()
 });
 
-fn starts(tool: &[&str]) -> bool {
-    let Some((first, rest)) = tool.split_first() else {
-        return false;
-    };
-    let mut try_it = std::process::Command::new(first);
-    let done = try_it.args(rest).arg("true").output();
-    done.is_ok_and(|done| done.status.success())
+/// The tool with its full path, when it works here. A program that gets an
+/// environment without `PATH` finds it too, and needs no fork for that.
+fn usable(tool: &[&str]) -> Option<Vec<OsString>> {
+    let (name, options) = tool.split_first()?;
+    let folders = std::env::var_os("PATH")?;
+    let file = std::env::split_paths(&folders)
+        .map(|folder| folder.join(name))
+        .find(|file| file.is_absolute() && file.is_file())?;
+    let mut try_it = std::process::Command::new(&file);
+    let done = try_it.args(options).arg("true").output().ok()?;
+    let options = options.iter().map(OsString::from);
+    let all = std::iter::once(file.into_os_string()).chain(options);
+    done.status.success().then(|| all.collect())
 }
 
 #[cfg(all(test, unix))]
@@ -93,7 +100,8 @@ mod tests {
         let before = own();
         for command in [Some(command("sh")), tied("sh")].into_iter().flatten() {
             let mut ask = command;
-            ask.args(["-c", "ps -o ni= -p $$"]);
+            // Also with nothing in its environment, as the reader of PDF files.
+            ask.args(["-c", "ps -o ni= -p $$"]).env_clear();
             let told = ask.output().await.unwrap().stdout;
             let nice: i32 = String::from_utf8(told).unwrap().trim().parse().unwrap();
             assert!(nice > before, "{nice} is not above {before}");
