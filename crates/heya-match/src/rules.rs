@@ -13,3 +13,11 @@ pub use crate::release::{barcode_target, credited as barcode_credit, holds as ba
 pub use crate::edition::{
     Score as EditionScore, Tags as EditionTags, select as select_edition, stays as edition_stays,
 };
+
+pub use crate::storefront::{
+    ALIKE, Compare, Coverage, Held, Proof, against_list, album_credit, comparison, song_check,
+    song_credit, store_title, winner,
+};
+pub use crate::versions::{
+    Agreement, Rule, SAME_CUT_MS, SAME_ENTRY_MS, Word, agreement, same_cut, words,
+};

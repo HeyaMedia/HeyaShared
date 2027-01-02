@@ -9,20 +9,20 @@ use crate::{
 use std::collections::{BTreeMap, BTreeSet};
 use uuid::Uuid;
 /// How many of our songs the editions of a record hold.
-struct Held {
+pub struct Held {
     /// All editions together.
     together: usize,
     /// The one edition that holds the most.
-    in_one: usize,
+    pub in_one: usize,
     /// An edition is still being fetched.
-    waiting: bool,
+    pub waiting: bool,
     /// The record lists songs at all.
     songs: bool,
 }
 
 /// How a song of ours is found on an edition.
 #[derive(Clone, Copy, PartialEq)]
-enum Compare {
+pub enum Compare {
     /// By its title and its length with some leeway.
     Exact,
     /// By its title and its length within seconds.
@@ -38,30 +38,42 @@ enum Compare {
     Names,
 }
 
-fn coverage(candidate: &Candidate, ours: &[(String, Option<i64>)], how: Compare) -> Held {
-    let near = if how == Compare::Exact {
-        only_fit
-    } else {
-        listed_length
-    };
-    let waiting = candidate.pending;
-    let mut found = vec![false; ours.len()];
-    let mut in_one = 0;
-    let mut songs = false;
-    for edition in candidate.editions.iter().take(12) {
-        let store_only = edition.songs.iter().all(|t| t.store);
-        let tracks: Vec<_> = edition
-            .songs
-            .iter()
-            .filter(|t| !t.store || store_only)
-            .collect();
-        songs |= !tracks.is_empty();
+/// Accumulate evidence as the track lists of an album arrive.
+pub struct Coverage<'a> {
+    ours: &'a [(String, Option<i64>)],
+    how: Compare,
+    found: Vec<bool>,
+    in_one: usize,
+    songs: bool,
+}
+impl<'a> Coverage<'a> {
+    pub fn new(ours: &'a [(String, Option<i64>)], how: Compare) -> Self {
+        Self {
+            ours,
+            how,
+            found: vec![false; ours.len()],
+            in_one: 0,
+            songs: false,
+        }
+    }
+    pub fn complete(&self) -> bool {
+        self.in_one == self.ours.len()
+    }
+    pub fn add(&mut self, tracks: &[&Track]) {
+        let ours = self.ours;
+        let how = self.how;
+        let near = if how == Compare::Exact {
+            only_fit
+        } else {
+            listed_length
+        };
+        self.songs |= !tracks.is_empty();
         let any_size = matches!(how, Compare::Names | Compare::Loose | Compare::LooseOrTitle);
         if !any_size && tracks.len() > ours.len() * 2 {
-            continue;
+            return;
         }
         let mut used = vec![false; tracks.len()];
-        for ((title, length), found) in ours.iter().zip(&mut found) {
+        for ((title, length), found) in ours.iter().zip(&mut self.found) {
             let at = tracks.iter().enumerate().position(|(at, track)| {
                 if how == Compare::Names {
                     return !used[at] && base(&track.title) == base(title);
@@ -82,16 +94,84 @@ fn coverage(candidate: &Candidate, ours: &[(String, Option<i64>)], how: Compare)
                 *found = true;
             }
         }
-        in_one = in_one.max(used.iter().filter(|used| **used).count());
-        if in_one == ours.len() {
+        self.in_one = self.in_one.max(used.iter().filter(|used| **used).count());
+    }
+    pub fn finish(self, waiting: bool) -> Held {
+        Held {
+            together: self.found.iter().filter(|found| **found).count(),
+            in_one: self.in_one,
+            waiting,
+            songs: self.songs,
+        }
+    }
+}
+
+fn coverage(candidate: &Candidate, ours: &[(String, Option<i64>)], how: Compare) -> Held {
+    let mut check = Coverage::new(ours, how);
+    for edition in candidate.editions.iter().take(12) {
+        let store_only = edition.songs.iter().all(|t| t.store);
+        let tracks: Vec<_> = edition
+            .songs
+            .iter()
+            .filter(|t| !t.store || store_only)
+            .collect();
+
+        check.add(&tracks);
+        if check.complete() {
             break;
         }
     }
-    Held {
-        together: found.iter().filter(|found| **found).count(),
-        in_one,
-        waiting,
-        songs,
+    check.finish(candidate.pending)
+}
+
+/// How much evidence a missing shop ID or a shortened title needs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Proof {
+    Half,
+    All,
+}
+impl Proof {
+    pub fn required(title: &str, tagged: bool, named: bool, gone: bool) -> Option<Self> {
+        if tagged {
+            return None;
+        }
+        if named {
+            gone.then_some(Self::Half)
+        } else {
+            (gone || !untagged(title).is_empty()).then_some(Self::All)
+        }
+    }
+    pub fn comparison(self) -> Compare {
+        match self {
+            Self::Half => Compare::Names,
+            Self::All => Compare::Exact,
+        }
+    }
+    pub fn accepts(self, count: usize, held: &Held) -> Option<bool> {
+        if count == 0 {
+            return Some(false);
+        }
+        let pass = match self {
+            Self::Half => held.together * 2 >= count || !held.waiting && !held.songs,
+            Self::All => held.together == count,
+        };
+        if pass {
+            Some(true)
+        } else {
+            (!held.waiting).then_some(false)
+        }
+    }
+}
+
+pub fn comparison(count: usize, part: bool, store: bool) -> Compare {
+    if count >= MANY {
+        Compare::OrTitle
+    } else if part {
+        Compare::LooseOrTitle
+    } else if store {
+        Compare::Loose
+    } else {
+        Compare::Length
     }
 }
 
@@ -100,7 +180,7 @@ fn coverage(candidate: &Candidate, ours: &[(String, Option<i64>)], how: Compare)
 const MANY: usize = 8;
 
 /// Albums read for one title at most. With more, none can be told apart.
-const ALIKE: usize = 10;
+pub const ALIKE: usize = 10;
 
 fn titles(candidate: &Candidate) -> impl Iterator<Item = &str> {
     std::iter::once(candidate.title.as_str()).chain(candidate.aliases.iter().map(String::as_str))
@@ -130,7 +210,7 @@ fn has_id(record: &Candidate, key: &str, value: &str) -> bool {
             && record.id.to_string().eq_ignore_ascii_case(value))
 }
 
-fn store_title(name: &str, other: &str, apple: bool) -> bool {
+pub fn store_title(name: &str, other: &str, apple: bool) -> bool {
     let local = fold(name);
     let other = fold(other);
     !local.is_empty()
@@ -145,7 +225,7 @@ pub fn store_song(file: &File, record: &Recording) -> Result<(), &'static str> {
     let title_matches = std::iter::once(&record.title)
         .chain(&record.aliases)
         .any(|s| store_title(&file.title, s, false));
-    let named = (!title_matches).then_some(reason::STORE_TITLE_DIFFERS);
+
     let codes: BTreeSet<_> = file
         .isrc
         .split([',', ';', '/'])
@@ -162,23 +242,35 @@ pub fn store_song(file: &File, record: &Recording) -> Result<(), &'static str> {
                     .filter_map(isrc)
                     .any(|code| codes.contains(&code))
         });
+    song_check(
+        title_matches,
+        same_code,
+        file.duration_ms,
+        record.duration_ms,
+    )
+}
+
+/// Check the duration and recording codes after an exact store lookup.
+pub fn song_check(
+    title_matches: bool,
+    same_code: Option<bool>,
+    local: Option<i64>,
+    remote: Option<i64>,
+) -> Result<(), &'static str> {
+    let named = (!title_matches).then_some(reason::STORE_TITLE_DIFFERS);
     let slack = if title_matches && same_code == Some(true) {
         10_000
     } else {
         SAME_CUT_MS
     };
-    if !file
-        .duration_ms
-        .zip(record.duration_ms)
-        .is_some_and(|(local, remote)| {
-            let slack = if title_matches {
-                slack.max(local.unsigned_abs() / 10)
-            } else {
-                slack
-            };
-            remote > 0 && local.abs_diff(remote) <= slack
-        })
-    {
+    if !local.zip(remote).is_some_and(|(local, remote)| {
+        let slack = if title_matches {
+            slack.max(local.unsigned_abs() / 10)
+        } else {
+            slack
+        };
+        remote > 0 && local.abs_diff(remote) <= slack
+    }) {
         return Err(reason::STORE_LENGTH_DIFFERS);
     }
     match same_code {
@@ -188,7 +280,7 @@ pub fn store_song(file: &File, record: &Recording) -> Result<(), &'static str> {
     }
 }
 
-fn against_list(ours: &[(String, Option<i64>)], tracks: &[&Track]) -> bool {
+pub fn against_list(ours: &[(String, Option<i64>)], tracks: &[&Track]) -> bool {
     if tracks.is_empty() {
         return false;
     }
@@ -226,21 +318,9 @@ fn confirm(folder: &Folder, record: &Candidate, reason: &'static str) -> Answer 
     let tagged = album_ids(folder)
         .get("musicbrainz_release")
         .is_some_and(|id| has_id(record, "musicbrainz_release", id));
-    if !tagged && (folder.id_gone || !named && !untagged(title).is_empty()) {
-        let held = coverage(
-            record,
-            &ours,
-            if named {
-                Compare::Names
-            } else {
-                Compare::Exact
-            },
-        );
-        if !(if named {
-            held.together * 2 >= ours.len() || !held.waiting && !held.songs
-        } else {
-            held.together == ours.len()
-        }) {
+    if let Some(proof) = Proof::required(title, tagged, named, folder.id_gone) {
+        let held = coverage(record, &ours, proof.comparison());
+        if proof.accepts(ours.len(), &held) != Some(true) {
             return Answer::review(if held.waiting {
                 reason::INCOMPLETE_LIST
             } else {
@@ -333,7 +413,7 @@ fn by_title<'a>(folder: &Folder, candidates: &'a [Candidate]) -> Option<&'a Cand
     Some(groups[index])
 }
 
-fn winner(fitting: &mut [(usize, Uuid)], count: usize) -> Option<Uuid> {
+pub fn winner(fitting: &mut [(usize, Uuid)], count: usize) -> Option<Uuid> {
     fitting.sort_by_key(|(songs, _)| std::cmp::Reverse(*songs));
     let next = fitting.get(1).map_or(0, |(songs, _)| *songs);
     match fitting.first() {
@@ -404,9 +484,13 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
         for hit in candidates {
             let store = !hit.is_group && !hit.ids.contains_key("musicbrainz");
             if (hit.is_group || store)
-                && (same_name("release_group", &hit.title, reading)
-                    || same_volume(&hit.title, reading))
-                && leads(artist, &hit.artists.join(" & "))
+                && album_credit(
+                    artist,
+                    reading,
+                    &hit.title,
+                    Some(&hit.artists.join(" & ")),
+                    store,
+                )
             {
                 alike.insert(hit.id, (hit, store));
             }
@@ -416,15 +500,7 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
         let part = ours.iter().any(|(song, _)| base(song) != base(title));
         let mut fitting = Vec::new();
         for (&id, &(record, store)) in &alike {
-            let how = if ours.len() >= MANY {
-                Compare::OrTitle
-            } else if part {
-                Compare::LooseOrTitle
-            } else if store {
-                Compare::Loose
-            } else {
-                Compare::Length
-            };
+            let how = comparison(ours.len(), part, store);
             let held = coverage(record, &ours, how);
             fitting.push((held.in_one, id));
         }
@@ -460,24 +536,54 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     }
 }
 
+pub fn song_credit(
+    title: &str,
+    guests: &[String],
+    artist: &str,
+    other: &str,
+    credit: &str,
+) -> bool {
+    let first = artist
+        .split([',', ';', '&'])
+        .next()
+        .unwrap_or(artist)
+        .trim();
+    let theirs = bare_song(other).map_or_else(|| other.to_owned(), |(bare, _)| bare);
+    let named = fold(&format!("{credit} {other}"));
+    same_name("recording", &theirs, title)
+        && (leads(artist, credit) || leads(first, credit))
+        && guests.iter().all(|guest| named.contains(&fold(guest)))
+}
+
+pub fn album_credit(
+    artist: &str,
+    reading: &str,
+    title: &str,
+    credit: Option<&str>,
+    store: bool,
+) -> bool {
+    (same_name("release_group", title, reading) || same_volume(title, reading))
+        && credit.map_or(store, |c| leads(artist, c))
+}
+
 /// A song without guest or original mix notes must still have a unique length and credit.
 pub fn without_notes(file: &File) -> Option<Uuid> {
     let (title, guests) = bare_song(&file.title)?;
     let artist = file.artists.join(" & ");
-    let first = artist.split([',', ';', '&']).next()?.trim();
+
     let length = file.duration_ms?;
     if file.candidates.len() >= 50 {
         return None;
     }
     let mut alike = BTreeMap::new();
     for hit in &file.candidates {
-        let theirs = bare_song(&hit.title).map_or_else(|| hit.title.clone(), |(bare, _)| bare);
-        let credit = hit.artists.join(" & ");
-        let named = fold(&format!("{credit} {}", hit.title));
-        if same_name("recording", &theirs, &title)
-            && (leads(&artist, &credit) || leads(first, &credit))
-            && guests.iter().all(|guest| named.contains(&fold(guest)))
-        {
+        if song_credit(
+            &title,
+            &guests,
+            &artist,
+            &hit.title,
+            &hit.artists.join(" & "),
+        ) {
             alike.insert(hit.id, hit);
         }
     }
