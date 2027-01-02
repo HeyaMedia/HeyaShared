@@ -506,18 +506,77 @@ fn advisory(file: &File) -> Option<bool> {
     (explicit != clean).then_some(explicit)
 }
 
+pub(super) fn agreement(songs: &[(String, i64)], list: &[&Link]) -> (usize, usize, isize) {
+    let mut listed: HashMap<String, Vec<i64>> = HashMap::new();
+    let mut tracks = 0;
+    for (_, link) in recordings(list) {
+        tracks += 1;
+        let titles: BTreeSet<_> = std::iter::once(&link.title)
+            .chain(link.aliases.iter())
+            .map(|title| key(title).0)
+            .collect();
+        for title in titles {
+            let lengths = listed.entry(title).or_default();
+            lengths.push(link.duration_ms.unwrap_or_default());
+        }
+    }
+    let found: Vec<_> = songs
+        .iter()
+        .filter_map(|(title, length)| Some((*length, listed.get(title)?)))
+        .collect();
+    let close = found
+        .iter()
+        .filter(|(length, lengths)| lengths.iter().any(|l| same_cut(*l, *length)))
+        .count();
+    (close, found.len(), -tracks)
+}
+
+const LISTED_EDITIONS: usize = 8;
 pub struct Lists<'a> {
     editions: Vec<Vec<&'a Link>>,
     links: Vec<&'a Link>,
     supported: bool,
 }
 impl<'a> Lists<'a> {
-    pub fn new(folder: &Folder, record: &'a Candidate) -> Self {
-        let editions: Vec<Vec<_>> = record
-            .editions
-            .iter()
+    pub fn new(folder: &Folder, record: &'a Candidate, choice: &crate::EditionChoice) -> Self {
+        let selected = choice
+            .id
+            .filter(|_| matches!(choice.fit, "all" | "most"))
+            .or_else(|| {
+                if !record.is_group {
+                    return Some(record.id);
+                }
+                folder
+                    .ids
+                    .get("musicbrainz_release")
+                    .or_else(|| {
+                        folder
+                            .files
+                            .iter()
+                            .find_map(|file| file.ids.get("musicbrainz_release"))
+                    })
+                    .and_then(|id| id.parse().ok())
+            });
+        let mut wanted: Vec<_> = record.editions.iter().collect();
+        if let Some(id) = selected
+            && wanted.iter().any(|e| e.id == id)
+        {
+            wanted.retain(|e| e.id == id);
+        }
+        wanted.sort_by_key(|e| e.id);
+        let mut editions: Vec<Vec<_>> = wanted
+            .into_iter()
             .map(|e| e.songs.iter().collect())
             .collect();
+        if editions.len() > LISTED_EDITIONS {
+            let songs: Vec<_> = folder
+                .files
+                .iter()
+                .map(|f| (key(&f.title).0, f.duration_ms.unwrap_or_default()))
+                .collect();
+            editions.sort_by_cached_key(|list| std::cmp::Reverse(agreement(&songs, list)));
+            editions.truncate(LISTED_EDITIONS);
+        }
         let links = editions.concat();
         let supported = borne_out(folder, &links, &editions);
         Self {

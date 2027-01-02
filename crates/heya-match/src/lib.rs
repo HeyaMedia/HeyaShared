@@ -62,7 +62,7 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
     {
         album = Answer::matched(id, "better_edition");
     }
-    let lists = record.map(|r| listed::Lists::new(folder, r));
+    let lists = record.map(|r| listed::Lists::new(folder, r, &edition));
     let mut taken: HashMap<Uuid, Vec<&File>> = HashMap::new();
     for file in &folder.files {
         if let Some(current) = &file.current {

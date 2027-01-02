@@ -278,3 +278,20 @@ fn a_live_recording_stays_on_its_live_album() {
         (Outcome::Match(Uuid::from_u128(333)), "version_differs")
     );
 }
+
+#[test]
+fn the_chosen_edition_decides_between_otherwise_identical_songs() {
+    let (mut folder, mut record) = fixture();
+    let mut other = record.editions[0].clone();
+    other.id = Uuid::from_u128(103);
+    other.songs[0].id = Some(Uuid::from_u128(203));
+    other.title.push_str(" (Deluxe)");
+    folder.files[0].tags.album = other.title.clone();
+    record.editions.push(other);
+    let result = match_folder(&folder, &[record]);
+    assert_eq!(result.edition.id, Some(Uuid::from_u128(103)));
+    assert_eq!(
+        result.songs[0].outcome,
+        Outcome::Match(Uuid::from_u128(203))
+    );
+}
