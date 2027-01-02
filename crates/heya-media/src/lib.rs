@@ -4,3 +4,4 @@ pub mod files;
 pub mod nfo;
 pub mod probe;
 pub mod sidecar;
+pub mod subtitles;

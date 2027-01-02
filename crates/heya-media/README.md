@@ -6,5 +6,6 @@ Reads what media files, and the files beside them, say about themselves. It need
 - `probe` reads streams, chapters and tags. It also runs programs such as FFmpeg with a limit for time and output. Implement `Tools` to start them at a low priority or one after another.
 - `sidecar` reads NFO and `.plexmatch` files, and `nfo` writes NFO files. A file of another program keeps its values and gets only what is missing.
 - `companions` finds the files that belong to a video, a song or a book.
+- `subtitles` reads the language and the video of a subtitle file from its name.
 
 Files come from `heya-files`, so that a folder and an SMB share read alike.
