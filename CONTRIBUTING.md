@@ -35,7 +35,7 @@ To see your change inside the server or the client, [point it at your copy](READ
 ## Before you write code
 
 - **A small correction** needs no question. Open a pull request.
-- **A new feature, or a change that people see,** needs an [issue](https://github.com/HeyaMedia/HeyaShared/issues) first. Say what you want to do and wait for an answer. That protects you from work that nobody can take.
+- **A new feature, or a change that people see,** needs an [issue](https://github.com/HeyaMedia/Heya/issues) first. Say what you want to do and wait for an answer. That protects you from work that nobody can take.
 - **A first task:** Look for an issue that says so, or ask for one in an issue.
 
 ## What a good change looks like
