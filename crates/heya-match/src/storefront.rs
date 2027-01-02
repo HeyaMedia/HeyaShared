@@ -196,7 +196,7 @@ fn against_list(ours: &[(String, Option<i64>)], tracks: &[&Track]) -> bool {
     let inside = |a: &str, b: &str| a.chars().count() >= 6 && b.contains(a);
     let same = |a: &str, b: &str| a == b || inside(a, b) || inside(b, a);
     // Another mix of a song is still a song of this record, see `base`.
-    // Titles in two scripts,  cannot be compared.
+    // Titles in two scripts cannot be compared.
     let foreign = |name: &str| {
         name.chars().any(char::is_alphabetic)
             && !name.chars().any(|c| c.is_alphabetic() && c < '\u{250}')
@@ -350,21 +350,28 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     {
         return Answer::review("missing_lengths_and_list");
     }
-    if candidates.is_empty() {
-        return Answer::none("no_candidates");
-    }
-    if candidates.iter().any(|candidate| candidate.pending) {
-        return Answer::review("incomplete_list");
-    }
     if let Some(id) = folder.current {
         let Some(record) = candidates.iter().find(|r| r.id == id) else {
             return Answer::review("current_missing");
         };
-        return confirm(
-            folder,
-            record,
-            if folder.manual { "manual" } else { "current" },
-        );
+        if record.pending {
+            return Answer::review("incomplete_list");
+        }
+        if record.editions.iter().all(|e| e.songs.is_empty())
+            && folder
+                .files
+                .iter()
+                .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
+        {
+            return Answer::review("missing_lengths_and_list");
+        }
+        return Answer::matched(id, if folder.manual { "manual" } else { "current" });
+    }
+    if candidates.is_empty() {
+        return Answer::none("no_candidates");
+    }
+    if candidates.iter().any(|c| c.pending) {
+        return Answer::review("incomplete_list");
     }
     let ids = album_ids(folder);
     if !ids.is_empty() {

@@ -49,6 +49,10 @@ pub struct File {
     pub stem: String,
     pub explicit: Option<bool>,
     pub current: Option<Recording>,
+    /// A specific alternative to check against the current recording.
+    pub proposed: Option<Uuid>,
+    /// The provider has withdrawn the tagged recording.
+    pub id_gone: bool,
     pub manual: bool,
     pub rejected: Vec<Uuid>,
     /// Results of a search for this song.

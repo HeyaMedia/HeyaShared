@@ -73,6 +73,14 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
     for file in &folder.files {
         let mut answer = if let (Some(record), Some(lists)) = (record, &lists) {
             song(folder, file, record, &edition, lists, &taken)
+        } else if album.reasons.contains(&"missing_lengths_and_list") {
+            Answer::review("missing_lengths_and_list")
+        } else if let Some(record) = &file.current {
+            Answer::matched(record.id, if file.manual { "manual" } else { "current" })
+        } else if let Some(answer) = tagged(folder, file, &Candidate::default()) {
+            answer
+        } else if let Some(id) = storefront::without_notes(file) {
+            Answer::matched(id, "only_candidate")
         } else if album.outcome == Outcome::Review {
             Answer::review("album_review")
         } else {
@@ -125,6 +133,9 @@ fn song(
 
 /// A provider ID can refer to a merged recording. A padded number is only a clue.
 fn tagged(folder: &Folder, file: &File, album: &Candidate) -> Option<Answer> {
+    if file.id_gone {
+        return None;
+    }
     let mut ids = Ids::new();
     if let Some(id) = file.ids.get("musicbrainz").filter(|v| evidence::issued(v)) {
         ids.insert("musicbrainz".into(), id.clone());

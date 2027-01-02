@@ -117,14 +117,6 @@ pub fn check(
     let far = off > (ms.unsigned_abs() / 10).max(FAR_MS);
     let judged = matches!(edition.fit, "all" | "most");
     let keep = || Answer::matched(current.id, "version_differs");
-    if !(differs || searched || far || judged)
-        || !differs
-            && off > SAME_ENTRY_MS
-            && off <= FAR_MS
-            && shifted(folder, (record_ms - ms).signum())
-    {
-        return keep();
-    }
     let listed = album
         .editions
         .iter()
@@ -165,6 +157,21 @@ pub fn check(
         );
         facts.holds_other() || !takes::leaves(from, to)
     };
+    if let Some(id) = file.proposed {
+        return if may_move(id) {
+            Answer::matched(id, "version_proposed")
+        } else {
+            keep()
+        };
+    }
+    if !(differs || searched || far || judged)
+        || !differs
+            && off > SAME_ENTRY_MS
+            && off <= FAR_MS
+            && shifted(folder, (record_ms - ms).signum())
+    {
+        return keep();
+    }
     for id in listed
         .iter()
         .filter(|t| {

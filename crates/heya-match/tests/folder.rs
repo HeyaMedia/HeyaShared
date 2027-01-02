@@ -295,3 +295,69 @@ fn the_chosen_edition_decides_between_otherwise_identical_songs() {
         Outcome::Match(Uuid::from_u128(203))
     );
 }
+
+#[test]
+fn the_title_check_applies_only_to_new_albums() {
+    let (mut folder, mut record) = fixture();
+    folder.current = Some(record.id);
+    folder.manual = true;
+    for song in &mut record.editions[0].songs {
+        song.title = "Flint Lake".into();
+        song.duration_ms = Some(300_000);
+    }
+    let d = match_folder(&folder, &[record]);
+    assert_eq!(result(&d.album), (Outcome::Match(GROUP), "manual"));
+}
+#[test]
+fn a_song_can_match_when_its_album_cannot() {
+    let (mut folder, _) = fixture();
+    let file = &mut folder.files[0];
+    file.candidates.push(Recording {
+        id: FIRST,
+        title: file.title.clone(),
+        artists: file.artists.clone(),
+        duration_ms: file.duration_ms,
+        ..Default::default()
+    });
+    file.title.push_str(" (Original Mix)");
+    assert_eq!(
+        result(&match_folder(&folder, &[]).songs[0]),
+        (Outcome::Match(FIRST), "only_candidate")
+    );
+}
+#[test]
+fn a_proposal_must_improve_the_current_version() {
+    let (mut folder, record) = fixture();
+    let file = &mut folder.files[0];
+    file.current = Some(Recording {
+        id: Uuid::from_u128(333),
+        title: file.title.clone(),
+        duration_ms: Some(180_000),
+        ..Default::default()
+    });
+    file.proposed = Some(SECOND);
+    let decision = match_folder(&folder, std::slice::from_ref(&record));
+    assert_eq!(
+        result(&decision.songs[0]),
+        (Outcome::Match(Uuid::from_u128(333)), "version_differs")
+    );
+    folder.files[0].proposed = Some(FIRST);
+    assert_eq!(
+        result(&match_folder(&folder, &[record]).songs[0]),
+        (Outcome::Match(FIRST), "version_proposed")
+    );
+}
+#[test]
+fn a_withdrawn_tag_no_longer_blocks_a_listed_recording() {
+    let (mut folder, record) = fixture();
+    folder.files[0].ids.insert("apple".into(), "112".into());
+    assert_eq!(
+        match_folder(&folder, std::slice::from_ref(&record)).songs[0].outcome,
+        Outcome::Review
+    );
+    folder.files[0].id_gone = true;
+    assert_eq!(
+        match_folder(&folder, &[record]).songs[0].outcome,
+        Outcome::Match(FIRST)
+    );
+}
