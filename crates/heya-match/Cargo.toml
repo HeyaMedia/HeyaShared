@@ -1,0 +1,10 @@
+[package]
+name = "heya-match"
+version = "0.1.0"
+license.workspace = true
+edition.workspace = true
+description = "Match music files to albums, editions and recordings."
+
+[dependencies]
+unicode-normalization = "0.1"
+uuid = "1"
