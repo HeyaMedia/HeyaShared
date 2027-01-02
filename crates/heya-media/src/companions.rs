@@ -176,6 +176,7 @@ impl<'a> Index<'a> {
         let path = Path::new(file);
         let scopes = match kind {
             Kind::Movies => &["movie.nfo"][..],
+            Kind::MusicVideos => &[], // Only a sidecar named for this video applies.
             Kind::Tv | Kind::Anime => &["season.nfo", "tvshow.nfo", ".plexmatch"][..],
             Kind::Music => &["album.nfo", "artist.nfo"][..],
             Kind::Books | Kind::Audiobooks => &["book.nfo"][..],

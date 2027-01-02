@@ -8,8 +8,41 @@ pub enum Kind {
     Tv,
     Anime,
     Music,
+    MusicVideos,
     Books,
     Audiobooks,
+}
+
+/// A music video name relative to a library root. An artist folder takes
+/// precedence over a dash in the song title. At the root, use Artist - Title.
+/// Keep alternate cuts distinct and preserve punctuation in the title.
+pub fn music_video(path: &Path) -> (&str, &str, Option<&str>) {
+    let name = path
+        .file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or("")
+        .trim();
+    let parent = path.parent().and_then(|p| p.iter().next()?.to_str());
+    let (artist, title) = match (parent, name.split_once(" - ")) {
+        (None, Some(pair)) => pair,
+        (Some(dir), Some((credit, song))) if dir.eq_ignore_ascii_case(credit) => (dir, song),
+        (dir, _) => (dir.unwrap_or(""), name),
+    };
+    let suffix = title.strip_suffix(']').and_then(|s| s.rsplit_once('['));
+    match suffix {
+        Some((base, id)) if !base.trim().is_empty() && youtube_id(id) => {
+            (artist.trim(), base.trim(), Some(id))
+        }
+        _ => (artist.trim(), title.trim(), None),
+    }
+}
+
+/// The shape of a YouTube upload ID, without the URL.
+pub fn youtube_id(value: &str) -> bool {
+    value.len() == 11
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }
 
 /// Whether a name counts. Hidden names and the folders of a storage do not.
@@ -130,7 +163,10 @@ pub fn classify(kind: Kind, path: &Path) -> Option<(&'static str, Option<&'stati
         return Some(("plexmatch", None));
     }
     let (stem, ext) = name.rsplit_once('.')?;
-    let video = matches!(kind, Kind::Movies | Kind::Tv | Kind::Anime);
+    let video = matches!(
+        kind,
+        Kind::Movies | Kind::Tv | Kind::Anime | Kind::MusicVideos
+    );
     if video
         && path
             .ancestors()
@@ -174,6 +210,10 @@ pub fn classify(kind: Kind, path: &Path) -> Option<(&'static str, Option<&'stati
         "mkv" | "mp4" | "avi" | "mov" | "m4v" | "wmv" | "webm" | "ts" | "m2ts" | "mpg" | "mpeg"
             if video =>
         {
+            if kind == Kind::MusicVideos {
+                // An artist or song can itself be named Shorts or Trailer.
+                return Some(("primary", None));
+            }
             Some(match extra(path) {
                 Some(asset) => ("extra", Some(asset)),
                 None => ("primary", None),
@@ -194,6 +234,27 @@ pub fn classify(kind: Kind, path: &Path) -> Option<(&'static str, Option<&'stati
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn music_video_paths_keep_the_cut_and_upload() {
+        assert_eq!(
+            music_video(Path::new("Shore - Drift [example_123].mp4")),
+            ("Shore", "Drift", Some("example_123"))
+        );
+        assert_eq!(
+            music_video(Path::new("Shore/shore - Drift (Live).mkv")),
+            ("Shore", "Drift (Live)", None)
+        );
+        assert_eq!(
+            music_video(Path::new("Shore/Drift - Take 2 [1080p].webm")),
+            ("Shore", "Drift - Take 2 [1080p]", None)
+        );
+        assert_eq!(
+            classify(Kind::MusicVideos, Path::new("Shorts/Drift.mp4")),
+            Some(("primary", None))
+        );
+        assert_eq!(classify(Kind::MusicVideos, Path::new("Drift.flac")), None);
+    }
 
     #[test]
     fn classes_respect_the_library_and_extra_markers() {
