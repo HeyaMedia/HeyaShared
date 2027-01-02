@@ -3,3 +3,5 @@ mod evidence;
 mod model;
 mod versions;
 pub use model::*;
+
+mod release;
