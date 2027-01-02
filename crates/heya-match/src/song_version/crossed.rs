@@ -1,5 +1,6 @@
 //! Recognize two versions that share one recording ID.
 use super::{letters, parts, takes};
+use crate::reason;
 use crate::{
     Answer, Candidate, File, Folder, Recording,
     evidence::album_name,
@@ -153,9 +154,9 @@ pub(super) fn check(
             || two_takes(album, title)
             || at_place(album, file, new.id, duration_ms))
     {
-        return Some(Answer::matched(new.id, "crossed_versions"));
+        return Some(Answer::matched(new.id, reason::CROSSED_VERSIONS));
     }
-    Some(Answer::review("crossed_versions"))
+    Some(Answer::review(reason::CROSSED_VERSIONS))
 }
 #[cfg(test)]
 mod tests {

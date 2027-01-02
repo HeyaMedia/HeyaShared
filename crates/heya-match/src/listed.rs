@@ -1,4 +1,5 @@
 //! Match each file against the album track lists.
+use crate::reason;
 use crate::{
     Answer, Candidate, File, Folder, Ids as Claims, Recording as Hit, Track as Link, evidence,
     storefront,
@@ -363,7 +364,7 @@ fn chosen(
         if let [only] = left.as_slice()
             && found.len() > 1
         {
-            return Some((only.id, "advisory"));
+            return Some((only.id, reason::ADVISORY));
         }
     }
     let mut counts: Vec<(usize, Uuid)> = left
@@ -378,8 +379,8 @@ fn chosen(
         .collect();
     counts.sort_by_key(|count| std::cmp::Reverse(count.0));
     match counts.as_slice() {
-        [(_, id)] => Some((*id, "most_editions")),
-        [(most, id), (next, _), ..] if most > next => Some((*id, "most_editions")),
+        [(_, id)] => Some((*id, reason::MOST_EDITIONS)),
+        [(most, id), (next, _), ..] if most > next => Some((*id, reason::MOST_EDITIONS)),
         // The same song entered again for another edition. When one edition
         // holds two of them, or their notes differ, they are not the same.
         [_, _, ..] => {
@@ -396,7 +397,9 @@ fn chosen(
                 held.len() <= 1
             });
             let first = left.iter().map(|version| version.id).min();
-            first.filter(|_| same && apart).map(|id| (id, "same_song"))
+            first
+                .filter(|_| same && apart)
+                .map(|id| (id, reason::SAME_SONG))
         }
         [] => None,
     }
@@ -621,22 +624,22 @@ impl<'a> Lists<'a> {
         let ids = match &offer {
             Offer::Nothing | Offer::Unlisted => {
                 return if candidates.is_empty() {
-                    Answer::none("not_listed")
+                    Answer::none(reason::NOT_LISTED)
                 } else {
-                    Answer::review("not_listed")
+                    Answer::review(reason::NOT_LISTED)
                 };
             }
             Offer::Only(id) | Offer::Noted(id) => std::slice::from_ref(id),
             Offer::Several(ids) => ids.as_slice(),
         };
         if !elsewhere && !self.supported {
-            return Answer::review("album_not_borne_out");
+            return Answer::review(reason::ALBUM_NOT_BORNE_OUT);
         }
 
         let mut found = Vec::new();
         for &id in ids {
             let Some(read) = version(file, links, id) else {
-                return Answer::review("unread");
+                return Answer::review(reason::UNREAD);
             };
             // A note that the file does not share, such as "clean", is read by
             // the advisory rule; "live" or "instrumental" rules it out. The only
@@ -664,11 +667,11 @@ impl<'a> Lists<'a> {
             Offer::Several(_) => chosen(&found, advisory(file), editions),
             _ => {
                 let rule = if placed {
-                    "own_place"
+                    reason::OWN_PLACE
                 } else if elsewhere {
-                    "only_candidate"
+                    reason::ONLY_CANDIDATE
                 } else {
-                    "album_track"
+                    reason::ALBUM_TRACK
                 };
                 found.first().map(|read| (read.id, rule))
             }
@@ -676,9 +679,9 @@ impl<'a> Lists<'a> {
 
         let Some((id, rule)) = choice else {
             return Answer::review(if found.is_empty() {
-                "another_version"
+                reason::ANOTHER_VERSION
             } else {
-                "several_fit"
+                reason::SEVERAL_FIT
             });
         };
         let mut claims = file.ids.clone();
@@ -686,7 +689,7 @@ impl<'a> Lists<'a> {
             claims.insert("isrc".into(), code);
         }
         if contradicts(&claims, id, links) {
-            return Answer::review("store_code_differs");
+            return Answer::review(reason::STORE_CODE_DIFFERS);
         }
         if file.rejected.contains(&id)
             || taken.get(&id).is_some_and(|others| {
@@ -700,7 +703,7 @@ impl<'a> Lists<'a> {
                 })
             })
         {
-            return Answer::review("refused_or_taken");
+            return Answer::review(reason::REFUSED_OR_TAKEN);
         }
         Answer::matched(id, rule)
     }

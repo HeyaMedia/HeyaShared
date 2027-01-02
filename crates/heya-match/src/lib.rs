@@ -6,12 +6,14 @@ mod edition;
 mod evidence;
 mod listed;
 mod model;
+mod reason;
 mod release;
 mod song_version;
 mod storefront;
 mod versions;
 
 pub use model::*;
+pub use reason::ALL_REASONS;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
@@ -39,7 +41,7 @@ pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
         && id != record.id
         && matches!(edition.fit, "all" | "most")
     {
-        album = Answer::matched(id, "better_edition");
+        album = Answer::matched(id, reason::BETTER_EDITION);
     }
 
     let songs = recordings(folder, &album, record, &edition);
@@ -101,7 +103,7 @@ fn recordings(
         }
         if let Outcome::Match(id) = answer.outcome {
             if file.rejected.contains(&id) && !file.manual {
-                answer = Answer::review("refused_or_taken")
+                answer = Answer::review(reason::REFUSED_OR_TAKEN)
             } else if file.current.as_ref().is_none_or(|r| r.id != id) {
                 taken.entry(id).or_default().push(file)
             }
@@ -111,18 +113,25 @@ fn recordings(
     songs
 }
 fn without_album(folder: &Folder, file: &File, album: &Answer) -> Answer {
-    if album.reasons.contains(&"missing_lengths_and_list") {
-        Answer::review("missing_lengths_and_list")
+    if album.reasons.contains(&reason::MISSING_LENGTHS_AND_LIST) {
+        Answer::review(reason::MISSING_LENGTHS_AND_LIST)
     } else if let Some(record) = &file.current {
-        Answer::matched(record.id, if file.manual { "manual" } else { "current" })
+        Answer::matched(
+            record.id,
+            if file.manual {
+                reason::MANUAL
+            } else {
+                reason::CURRENT
+            },
+        )
     } else if let Some(answer) = tagged(folder, file, &Candidate::default()) {
         answer
     } else if let Some(id) = storefront::without_notes(file) {
-        Answer::matched(id, "only_candidate")
+        Answer::matched(id, reason::ONLY_CANDIDATE)
     } else if album.outcome == Outcome::Review {
-        Answer::review("album_review")
+        Answer::review(reason::ALBUM_REVIEW)
     } else {
-        Answer::none("no_album")
+        Answer::none(reason::NO_ALBUM)
     }
 }
 
@@ -194,7 +203,7 @@ fn tagged(folder: &Folder, file: &File, album: &Candidate) -> Option<Answer> {
         .chain(tracks.clone().filter_map(|t| t.id))
         .collect();
     if choices.len() != 1 {
-        return Some(Answer::review("binding_conflict"));
+        return Some(Answer::review(reason::BINDING_CONFLICT));
     }
     let listed;
     let record = if let Some(r) = records.into_iter().next() {
@@ -221,5 +230,5 @@ fn tagged(folder: &Folder, file: &File, album: &Candidate) -> Option<Answer> {
     {
         return Some(Answer::review(reason));
     }
-    Some(Answer::matched(record.id, "identifier"))
+    Some(Answer::matched(record.id, reason::IDENTIFIER))
 }

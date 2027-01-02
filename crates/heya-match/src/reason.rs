@@ -1,0 +1,70 @@
+//! Each code has one definition for the rules and for callers that explain results.
+macro_rules! reasons {
+    ($($name:ident => $code:literal,)+) => {
+        $(pub(super) const $name: &str = $code;)+
+
+        /// All codes used in [`Answer::reasons`](crate::Answer::reasons), in alphabetical order.
+        /// Programs can use this list to check that each code has an explanation.
+        pub const ALL_REASONS: &[&str] = &[$($name,)+];
+    };
+}
+
+reasons! {
+    ADVISORY => "advisory",
+    ALBUM => "album",
+    ALBUM_NOT_BORNE_OUT => "album_not_borne_out",
+    ALBUM_NOT_UNIQUE => "album_not_unique",
+    ALBUM_REVIEW => "album_review",
+    ALBUM_TRACK => "album_track",
+    ALBUM_TRACKS => "album_tracks",
+    ALBUM_TRACKS_DIFFER => "album_tracks_differ",
+    ALTERNATIVES => "alternatives",
+    ANOTHER_VERSION => "another_version",
+    ARTIST => "artist",
+    BARCODE => "barcode",
+    BETTER_EDITION => "better_edition",
+    BINDING_CONFLICT => "binding_conflict",
+    CROSSED_VERSIONS => "crossed_versions",
+    CURRENT => "current",
+    CURRENT_MISSING => "current_missing",
+    DURATION => "duration",
+    FINGERPRINT => "fingerprint",
+    FINGERPRINT_MISS => "fingerprint_miss",
+    FINGERPRINT_REVIEW => "fingerprint_review",
+    IDENTIFIER => "identifier",
+    INCOMPLETE_LIST => "incomplete_list",
+    MANUAL => "manual",
+    MISSING_LENGTH => "missing_length",
+    MISSING_LENGTHS_AND_LIST => "missing_lengths_and_list",
+    MOST_EDITIONS => "most_editions",
+    NO_ALBUM => "no_album",
+    NO_CANDIDATE_FITS => "no_candidate_fits",
+    NO_CANDIDATES => "no_candidates",
+    NO_FILES => "no_files",
+    NOT_LISTED => "not_listed",
+    ON_RELEASE => "on_release",
+    ONLY_CANDIDATE => "only_candidate",
+    OWN_PLACE => "own_place",
+    RECORDING_ID => "recording_id",
+    REFUSED_OR_TAKEN => "refused_or_taken",
+    SAME_SONG => "same_song",
+    SAME_TITLE => "same_title",
+    SCORE => "score",
+    SEVERAL_FIT => "several_fit",
+    SEVERAL_IDS => "several_ids",
+    STORE_ARTIST_DIFFERS => "store_artist_differs",
+    STORE_CLUE => "store_clue",
+    STORE_CODE_DIFFERS => "store_code_differs",
+    STORE_LENGTH_DIFFERS => "store_length_differs",
+    STORE_TITLE_DIFFERS => "store_title_differs",
+    TAGGED_ID_CONTRADICTS => "tagged_id_contradicts",
+    TITLE => "title",
+    UNREAD => "unread",
+    VERSION => "version",
+    VERSION_DIFFERS => "version_differs",
+    VERSION_PLACE => "version_place",
+    VERSION_PROPOSED => "version_proposed",
+    VERSION_STORE => "version_store",
+    VERSION_TAKE => "version_take",
+    VERSION_TITLE => "version_title",
+}

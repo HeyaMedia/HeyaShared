@@ -2,6 +2,7 @@
 mod crossed;
 mod rules;
 mod takes;
+use crate::reason;
 use crate::{
     Answer, Candidate, EditionChoice, File, Folder, Recording,
     evidence::{album_name, everyone},
@@ -88,7 +89,7 @@ pub fn check(
     current: &Recording,
 ) -> Answer {
     if file.manual {
-        return Answer::matched(current.id, "manual");
+        return Answer::matched(current.id, reason::MANUAL);
     }
     if file.shared
         && let Some(answer) = crossed::check(folder, album, file, current)
@@ -97,10 +98,10 @@ pub fn check(
     }
     let (Some(ms), Some(record_ms)) = (file.duration_ms.filter(|ms| *ms > 0), current.duration_ms)
     else {
-        return Answer::matched(current.id, "current");
+        return Answer::matched(current.id, reason::CURRENT);
     };
     if same_cut(ms, record_ms) {
-        return Answer::matched(current.id, "current");
+        return Answer::matched(current.id, reason::CURRENT);
     }
     let facts = rules::File {
         title: &file.title,
@@ -116,7 +117,7 @@ pub fn check(
     let off = ms.abs_diff(record_ms);
     let far = off > (ms.unsigned_abs() / 10).max(FAR_MS);
     let judged = matches!(edition.fit, "all" | "most");
-    let keep = || Answer::matched(current.id, "version_differs");
+    let keep = || Answer::matched(current.id, reason::VERSION_DIFFERS);
     let listed = album
         .editions
         .iter()
@@ -159,7 +160,7 @@ pub fn check(
     };
     if let Some(id) = file.proposed {
         return if may_move(id) {
-            Answer::matched(id, "version_proposed")
+            Answer::matched(id, reason::VERSION_PROPOSED)
         } else {
             keep()
         };
@@ -182,7 +183,7 @@ pub fn check(
         .filter_map(|t| t.id)
     {
         if may_move(id) {
-            return Answer::matched(id, "version_place");
+            return Answer::matched(id, reason::VERSION_PLACE);
         }
     }
     let stem = letters(parts(&file.title).0);
@@ -197,7 +198,7 @@ pub fn check(
             .filter(|id| may_move(*id))
             .collect();
         if let [only] = named.as_slice() {
-            return Answer::matched(*only, "version_title");
+            return Answer::matched(*only, reason::VERSION_TITLE);
         }
     }
     if (differs || searched)
@@ -208,14 +209,14 @@ pub fn check(
             .find(|r| r.ids.get("deezer") == Some(number))
         && may_move(r.id)
     {
-        return Answer::matched(r.id, "version_store");
+        return Answer::matched(r.id, reason::VERSION_STORE);
     }
     let usual = differs || far && !searched;
     if (usual || far)
         && let Some(id) = other(&facts, &file.versions, current, usual)
         && may_move(id)
     {
-        return Answer::matched(id, "version_take");
+        return Answer::matched(id, reason::VERSION_TAKE);
     }
     keep()
 }

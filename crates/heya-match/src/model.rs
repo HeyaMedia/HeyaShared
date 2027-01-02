@@ -148,6 +148,7 @@ pub struct Answer {
 
 impl Answer {
     pub(crate) fn new(outcome: Outcome, reason: &'static str) -> Self {
+        debug_assert!(crate::ALL_REASONS.contains(&reason));
         Self {
             outcome,
             reasons: vec![reason],

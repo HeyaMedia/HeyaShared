@@ -182,6 +182,14 @@ fn the_folder_cases() {
         candidates.push(record);
         let decision = match_folder(&files, &candidates);
         assert_eq!(decision.rules_version, 1);
+        for answer in std::iter::once(&decision.album).chain(&decision.songs) {
+            assert!(
+                answer
+                    .reasons
+                    .iter()
+                    .all(|code| heya_match::ALL_REASONS.contains(code))
+            );
+        }
         assert_eq!(result(&decision.album), expected, "{case}");
         assert_eq!(decision.edition.fit, fit, "{case}");
         assert_eq!(
@@ -384,4 +392,25 @@ fn identical_barcode_releases_can_name_their_group() {
         match_folder(&folder, &[first, second]).album.outcome,
         Outcome::Match(_)
     ));
+}
+
+#[test]
+fn callers_can_cover_every_reason_once() {
+    use heya_match::ALL_REASONS;
+    assert!(ALL_REASONS.windows(2).all(|pair| pair[0] < pair[1]));
+    for code in ALL_REASONS {
+        assert!(
+            !code.is_empty() && code.bytes().all(|b| b.is_ascii_lowercase() || b == b'_'),
+            "{code}"
+        );
+    }
+    for code in [
+        "version_differs",
+        "album_tracks",
+        "album_track",
+        "fingerprint",
+        "missing_lengths_and_list",
+    ] {
+        assert!(ALL_REASONS.contains(&code), "{code}");
+    }
 }

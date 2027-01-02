@@ -40,6 +40,8 @@ A folder can contain only part of an album. Supply the files you have and the co
 
 The result gives the rule version, album answer, edition choice and one answer per file in input order.
 Each answer has an outcome and reason codes. The first code identifies the decision.
+Use `heya_match::ALL_REASONS` to test that your program has an explanation for every reason code.
+The list contains each code once in alphabetical order. Edition fit values are separate.
 The edition reports its fit, the number of matching files and whether the two leading editions tied.
 
 | Example | Outcome |

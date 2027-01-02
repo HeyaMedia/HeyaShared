@@ -1,4 +1,5 @@
 //! Decide which album the supplied records support.
+use crate::reason;
 use crate::{
     Answer, Candidate, File, Folder, Ids, Recording, Track,
     evidence::*,
@@ -144,7 +145,7 @@ pub fn store_song(file: &File, record: &Recording) -> Result<(), &'static str> {
     let title_matches = std::iter::once(&record.title)
         .chain(&record.aliases)
         .any(|s| store_title(&file.title, s, false));
-    let named = (!title_matches).then_some("store_title_differs");
+    let named = (!title_matches).then_some(reason::STORE_TITLE_DIFFERS);
     let codes: BTreeSet<_> = file
         .isrc
         .split([',', ';', '/'])
@@ -178,11 +179,11 @@ pub fn store_song(file: &File, record: &Recording) -> Result<(), &'static str> {
             remote > 0 && local.abs_diff(remote) <= slack
         })
     {
-        return Err("store_length_differs");
+        return Err(reason::STORE_LENGTH_DIFFERS);
     }
     match same_code {
         Some(true) => Ok(()),
-        Some(false) => Err("store_code_differs"),
+        Some(false) => Err(reason::STORE_CODE_DIFFERS),
         None => named.map_or(Ok(()), Err),
     }
 }
@@ -241,9 +242,9 @@ fn confirm(folder: &Folder, record: &Candidate, reason: &'static str) -> Answer 
             held.together == ours.len()
         }) {
             return Answer::review(if held.waiting {
-                "incomplete_list"
+                reason::INCOMPLETE_LIST
             } else {
-                "album_tracks_differ"
+                reason::ALBUM_TRACKS_DIFFER
             });
         }
     }
@@ -253,10 +254,10 @@ fn confirm(folder: &Folder, record: &Candidate, reason: &'static str) -> Answer 
         .flat_map(|e| &e.songs)
         .collect::<Vec<_>>();
     if tracks.is_empty() && !ours.iter().any(|(_, ms)| ms.is_some_and(|n| n > 0)) {
-        return Answer::review("missing_lengths_and_list");
+        return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
     }
     if against_list(&ours, &tracks) {
-        return Answer::review("album_tracks_differ");
+        return Answer::review(reason::ALBUM_TRACKS_DIFFER);
     }
     let mut answer = Answer::matched(record.id, reason);
     if record
@@ -264,7 +265,7 @@ fn confirm(folder: &Folder, record: &Candidate, reason: &'static str) -> Answer 
         .iter()
         .any(|e| release::on_release(&ours, &e.songs))
     {
-        answer.reasons.push("on_release")
+        answer.reasons.push(reason::ON_RELEASE)
     }
     answer
 }
@@ -282,14 +283,14 @@ fn by_id(folder: &Folder, ids: &Ids, candidates: &[Candidate]) -> Answer {
         .iter()
         .filter(|c| ids.iter().all(|(k, v)| has_id(c, k, v)));
     let Some(one) = found.next() else {
-        return Answer::review("binding_conflict");
+        return Answer::review(reason::BINDING_CONFLICT);
     };
     if found.any(|other| other.id != one.id) {
-        return Answer::review("several_ids");
+        return Answer::review(reason::SEVERAL_IDS);
     }
     if ids.len() == 1 && (ids.contains_key("apple") || ids.contains_key("deezer")) {
         if !titles(one).any(|t| store_title(album_name(folder), t, ids.contains_key("apple"))) {
-            return Answer::review("store_title_differs");
+            return Answer::review(reason::STORE_TITLE_DIFFERS);
         }
         if ids.contains_key("deezer")
             && !one.artists.iter().any(|credit| {
@@ -297,10 +298,10 @@ fn by_id(folder: &Folder, ids: &Ids, candidates: &[Candidate]) -> Answer {
                 !name.is_empty() && fold(album_artist(folder)).contains(&name)
             })
         {
-            return Answer::review("store_artist_differs");
+            return Answer::review(reason::STORE_ARTIST_DIFFERS);
         }
     }
-    confirm(folder, one, "identifier")
+    confirm(folder, one, reason::IDENTIFIER)
 }
 
 fn by_title<'a>(folder: &Folder, candidates: &'a [Candidate]) -> Option<&'a Candidate> {
@@ -338,7 +339,7 @@ fn winner(fitting: &mut [(usize, Uuid)], count: usize) -> Option<Uuid> {
 
 pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     if folder.files.is_empty() {
-        return Answer::none("no_files");
+        return Answer::none(reason::NO_FILES);
     }
     if folder
         .files
@@ -348,14 +349,14 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
             .iter()
             .all(|c| c.editions.iter().all(|e| e.songs.is_empty()))
     {
-        return Answer::review("missing_lengths_and_list");
+        return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
     }
     if let Some(id) = folder.current {
         let Some(record) = candidates.iter().find(|r| r.id == id) else {
-            return Answer::review("current_missing");
+            return Answer::review(reason::CURRENT_MISSING);
         };
         if record.pending {
-            return Answer::review("incomplete_list");
+            return Answer::review(reason::INCOMPLETE_LIST);
         }
         if record.editions.iter().all(|e| e.songs.is_empty())
             && folder
@@ -363,22 +364,29 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
                 .iter()
                 .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
         {
-            return Answer::review("missing_lengths_and_list");
+            return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
         }
-        return Answer::matched(id, if folder.manual { "manual" } else { "current" });
+        return Answer::matched(
+            id,
+            if folder.manual {
+                reason::MANUAL
+            } else {
+                reason::CURRENT
+            },
+        );
     }
     if candidates.is_empty() {
-        return Answer::none("no_candidates");
+        return Answer::none(reason::NO_CANDIDATES);
     }
     if candidates.iter().any(|c| c.pending) {
-        return Answer::review("incomplete_list");
+        return Answer::review(reason::INCOMPLETE_LIST);
     }
     let ids = album_ids(folder);
     if !ids.is_empty() {
         return by_id(folder, &ids, candidates);
     }
     if let Some(one) = by_title(folder, candidates) {
-        return confirm(folder, one, "same_title");
+        return confirm(folder, one, reason::SAME_TITLE);
     }
     let title = album_name(folder);
     let artist = album_artist(folder);
@@ -414,33 +422,33 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
         }
         if let Some(id) = winner(&mut fitting, ours.len()) {
             let record = alike[&id].0;
-            let mut answer = confirm(folder, record, "album_tracks");
+            let mut answer = confirm(folder, record, reason::ALBUM_TRACKS);
             if let Some(number) = store_clue(&folder.files, true)
                 && record.ids.get("deezer") == Some(&number.to_string())
             {
-                answer.reasons.push("store_clue");
+                answer.reasons.push(reason::STORE_CLUE);
             }
             return answer;
         }
     }
     if let Some(id) = release::by_barcode(folder, candidates) {
-        return Answer::matched(id, "barcode");
+        return Answer::matched(id, reason::BARCODE);
     }
     if alike.is_empty() {
-        Answer::none("no_candidate_fits")
+        Answer::none(reason::NO_CANDIDATE_FITS)
     } else if ours.iter().any(|(_, ms)| ms.is_none()) {
         Answer::review(
             if alike
                 .values()
                 .all(|(r, _)| r.editions.iter().all(|e| e.songs.is_empty()))
             {
-                "missing_lengths_and_list"
+                reason::MISSING_LENGTHS_AND_LIST
             } else {
-                "missing_length"
+                reason::MISSING_LENGTH
             },
         )
     } else {
-        Answer::review("album_not_unique")
+        Answer::review(reason::ALBUM_NOT_UNIQUE)
     }
 }
 

@@ -1,5 +1,6 @@
 //! Check recording tags against the other titles on the album.
 use super::{base, key, unfeatured};
+use crate::reason;
 use crate::{
     Answer, Candidate, File, Folder, Recording, evidence,
     versions::{SAME_CUT_MS, only_fit, other_names},
@@ -82,13 +83,13 @@ pub(crate) fn check(
         return None;
     }
     if file.rejected.contains(&record.id) {
-        return Some(Answer::review("tagged_id_contradicts"));
+        return Some(Answer::review(reason::TAGGED_ID_CONTRADICTS));
     }
     let mbid = record.ids.get("musicbrainz")?;
     let names = || std::iter::once(&record.title).chain(&record.aliases);
     if file.current.is_none() && another_remixer(&file.title, names(), evidence::album_name(folder))
     {
-        return Some(Answer::review("tagged_id_contradicts"));
+        return Some(Answer::review(reason::TAGGED_ID_CONTRADICTS));
     }
     let tag = file.ids.get("musicbrainz")?;
     if !tag.eq_ignore_ascii_case(mbid)
@@ -130,7 +131,7 @@ pub(crate) fn check(
                 .chain(&l.aliases)
                 .any(|t| key(t).0 == wanted)
     });
-    (far || other).then(|| Answer::review("tagged_id_contradicts"))
+    (far || other).then(|| Answer::review(reason::TAGGED_ID_CONTRADICTS))
 }
 
 #[cfg(test)]

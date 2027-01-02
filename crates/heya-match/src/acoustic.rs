@@ -1,4 +1,5 @@
 //! Judge fingerprint scores supplied by the caller.
+use crate::reason;
 use crate::{
     Answer, Candidate, File, Fingerprint, Folder,
     evidence::album_name,
@@ -352,37 +353,39 @@ pub fn assess(local: &Local, recording: &Fingerprint) -> Assessment {
     let mut agreed = Vec::new();
     let mut held = Vec::new();
     if recording.score < MIN_SCORE {
-        held.push("score");
+        held.push(reason::SCORE);
     }
     match delta_ms {
-        Some(delta) if delta <= MAX_DELTA_MS => agreed.push("duration"),
-        _ => held.push("duration"),
+        Some(delta) if delta <= MAX_DELTA_MS => agreed.push(reason::DURATION),
+        _ => held.push(reason::DURATION),
     }
     if !junk {
         if same_title(&bare_title(title), &bare_title(&recording.recording.title)) {
-            agreed.push("title");
+            agreed.push(reason::TITLE);
         } else {
-            held.push("title");
+            held.push(reason::TITLE);
         }
     }
     match artist.filter(|_| !recording.recording.artists.is_empty()) {
-        Some(name) if artist_agrees(name, &recording.recording.artists) => agreed.push("artist"),
-        Some(_) => held.push("artist"),
+        Some(name) if artist_agrees(name, &recording.recording.artists) => {
+            agreed.push(reason::ARTIST)
+        }
+        Some(_) => held.push(reason::ARTIST),
         // Without a title, the artist is the only name left to compare.
-        None if junk => held.push("artist"),
+        None if junk => held.push(reason::ARTIST),
         None => {}
     }
     let mut mine = versions(title, !junk, true);
     // The file name can say what the tag leaves out.
     mine.extend(versions(&local.stem, false, false));
     if mine != versions(&recording.recording.title, !junk, true) {
-        held.push("version");
+        held.push(reason::VERSION);
     }
     if let Some(mbid) = local.mbid {
         if mbid_of(recording) == Some(mbid) {
-            agreed.push("recording_id");
+            agreed.push(reason::RECORDING_ID);
         } else {
-            held.push("recording_id");
+            held.push(reason::RECORDING_ID);
         }
     }
     let named = recording.release_groups.iter().any(|g| {
@@ -393,9 +396,9 @@ pub fn assess(local: &Local, recording: &Fingerprint) -> Assessment {
                 .is_some_and(|(title, _)| same_title(&g.1, title))
     });
     if bound_group(local, recording) || named {
-        agreed.push("album");
+        agreed.push(reason::ALBUM);
     } else if local.bound.is_some() && !recording.release_groups.is_empty() {
-        held.push("album");
+        held.push(reason::ALBUM);
     }
     Assessment {
         score: recording.score,
@@ -481,7 +484,7 @@ pub fn choose(folder: &Folder, album: Option<&Candidate>, file: &File) -> Answer
     };
     let hits = &file.fingerprints;
     match judge(&local, hits) {
-        Verdict::Miss => Answer::none("fingerprint_miss"),
+        Verdict::Miss => Answer::none(reason::FINGERPRINT_MISS),
         Verdict::Review => {
             let mut reasons = BTreeSet::new();
             for hit in hits {
@@ -490,7 +493,7 @@ pub fn choose(folder: &Folder, album: Option<&Candidate>, file: &File) -> Answer
                     reasons.extend(evidence.held);
                 }
             }
-            let mut answer = Answer::review("fingerprint_review");
+            let mut answer = Answer::review(reason::FINGERPRINT_REVIEW);
             answer.reasons.extend(reasons);
             answer
         }
@@ -498,10 +501,10 @@ pub fn choose(folder: &Folder, album: Option<&Candidate>, file: &File) -> Answer
             index,
             alternatives,
         } => {
-            let mut answer = Answer::matched(hits[index].recording.id, "fingerprint");
+            let mut answer = Answer::matched(hits[index].recording.id, reason::FINGERPRINT);
             answer.reasons.extend(assess(&local, &hits[index]).agreed);
             if alternatives > 0 {
-                answer.reasons.push("alternatives")
+                answer.reasons.push(reason::ALTERNATIVES)
             }
             answer
         }
