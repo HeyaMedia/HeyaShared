@@ -3,3 +3,6 @@ contact_links:
   - name: The app or the server
     url: https://github.com/HeyaMedia/HeyaServer/issues
     about: Problems with Heya itself
+  - name: A security problem
+    url: https://github.com/HeyaMedia/HeyaShared/security/advisories/new
+    about: Please report it in private, not as an issue
