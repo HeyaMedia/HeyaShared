@@ -16,7 +16,7 @@ use serde_json::Value;
 /// Which rules `identify` has. Raise it with every change that lets it read a
 /// name that it could not read before. Programs then try the files again that
 /// they have no title for.
-pub const REVISION: u32 = 2;
+pub const REVISION: u32 = 3;
 
 type Ids = std::collections::BTreeMap<String, String>;
 
@@ -379,8 +379,26 @@ pub fn generic(title: &str) -> bool {
             .is_some_and(|s| s.bytes().all(|c| c.is_ascii_digit()))
 }
 
+/// The title and the year in the name of a series folder. A folder such as
+/// `1923` is all title.
+fn named(folder: &str) -> (&str, Option<i32>) {
+    let whole = folder.trim();
+    match whole.bytes().all(|c| c.is_ascii_digit()) {
+        true => (whole, None),
+        false => dated(folder),
+    }
+}
+
+/// Whether the file lies in a folder that holds one season.
+fn in_season(path: &Path) -> bool {
+    path.parent().and_then(video::season_folder).is_some()
+}
+
 fn series_folder(path: &Path) -> Option<&str> {
-    path.ancestors().skip(1).map(name).find(|folder| {
+    let season = in_season(path);
+    let mut above = path.ancestors().skip(1 + usize::from(season)).map(name);
+    let direct = above.clone().next();
+    let found = above.find(|folder| {
         let (title, year) = dated(folder);
         if !generic(title) {
             return true;
@@ -390,6 +408,12 @@ fn series_folder(path: &Path) -> Option<&str> {
         let key = title_key(title);
         year.is_some()
             && (key == "extras" || (!key.is_empty() && key.bytes().all(|c| c.is_ascii_digit())))
+    });
+    // `1923/S01`: no container of several series holds a season.
+    found.or_else(|| {
+        direct.filter(|folder| {
+            season && !folder.is_empty() && folder.bytes().all(|c| c.is_ascii_digit())
+        })
     })
 }
 
@@ -404,16 +428,18 @@ fn confirmed_series_name(path: &Path, file: Option<&(String, Option<i32>)>, entr
         && equal_title(title, &entry.title)
 }
 
-/// A title such as `24` is no title by itself. The dated folder and the file
-/// have to agree on it, and the file can leave the year out.
+/// A title such as `24` is no title by itself. The folder and the file have to
+/// agree on it, and the file can leave the year out. The folder needs a year or
+/// a season folder in it, and a file in there can have a number alone.
 fn numeric_series(path: &Path, file: Option<&(String, Option<i32>)>, entry: &Entry) -> bool {
     let (Some(folder), Some((file_title, file_year))) = (series_folder(path), file) else {
         return false;
     };
-    let (title, year) = dated(folder);
-    year.is_some()
+    let (title, year) = named(folder);
+    let season = in_season(path);
+    (year.is_some() || season)
         && !dates_disagree(year, *file_year)
-        && equal_title(title, file_title)
+        && (equal_title(title, file_title) || season && file_title.is_empty())
         && equal_title(title, &entry.title)
 }
 
@@ -498,12 +524,12 @@ fn video_hints(
     }
     let filename_matches = title_matches(hints, &entry.title);
     let has_title = hints.title.is_some() || hints.original_title.is_some();
-    let folder_matches = folder.is_some_and(|folder| title_matches(hints, dated(folder).0));
+    let folder_matches = folder.is_some_and(|folder| title_matches(hints, named(folder).0));
     if filename_matches || (folder_matches && generic(&entry.title)) {
         // A dated folder provides a separate identity. When it differs from
         // the filename, require an original title.
         if folder.is_some_and(|folder| {
-            let (title, year) = dated(folder);
+            let (title, year) = named(folder);
             !generic(title)
                 && (dates_disagree(entry.year, year)
                     || (year.is_some() && has_title && !folder_matches))
@@ -588,7 +614,7 @@ fn episode_hints(entry: &Entry, hints: &Hints, shows: &[&Hints]) -> Result<(), &
 fn sidecar_episode(path: &Path, sidecars: &Sidecars) -> Option<Entry> {
     let hints = lookup(sidecars, &path.with_extension("nfo"))?;
     let season = hints.season.filter(|n| *n >= 0)?;
-    let (title, year) = dated(series_folder(path)?);
+    let (title, year) = named(series_folder(path)?);
     let entry = Entry {
         title: video::clean(title),
         year,
@@ -937,13 +963,15 @@ pub fn identify(
     (Some(std::mem::take(entry)), issue)
 }
 
+/// The season that a folder holds, when its name says that and nothing else.
+/// Specials are season 0.
+pub fn season(folder: &str) -> Option<i32> {
+    video::season_folder(Path::new(folder))
+}
+
 /// Whether the name of a folder says that it holds one season.
-#[cfg(unix)]
 pub fn season_folder(path: &Path) -> bool {
     video::season_folder(path).is_some()
-        || path
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case("specials"))
 }
 
 #[cfg(test)]

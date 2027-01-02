@@ -1,5 +1,6 @@
 use crate::scan::episode_number;
 use regex::Captures;
+use unicode_normalization::UnicodeNormalization;
 
 use super::{Entry, Ids, LazyLock, Path, Regex, dated, name, pattern, stem};
 
@@ -44,7 +45,7 @@ pub(super) fn aired(path: &Path, anime: bool) -> Option<(Entry, String, Option<i
         file[..found.name("date")?.start()].trim_end_matches([' ', '.', '_', '-', '(', '[']);
     let (series, year) = dated(before);
     let file_title = clean(series);
-    let (folder, folder_year) = dated(super::series_folder(path)?);
+    let (folder, folder_year) = super::named(super::series_folder(path)?);
     let title = clean(folder);
     if !file_title.is_empty() && !super::equal_title(&file_title, &title) {
         return None;
@@ -252,11 +253,58 @@ fn bare_absolute(path: &Path) -> Option<i32> {
     .then_some(number)
 }
 
-/// The number of a `Season N` directory.
+/// The number of a directory that says nothing but its season, such as
+/// `Season 1`, `S01`, `S2012`, `2. Staffel` or `Specials`.
 pub(super) fn season_folder(path: &Path) -> Option<i32> {
-    static FOLDER: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"(?i)^season[ ._-]*([0-9]{1,2})(?: *\((?:19|20)[0-9]{2}\))?$"));
-    FOLDER.captures(name(path))?[1].parse().ok()
+    // The word for a season in the languages that Heya speaks, and near ones.
+    const WORD: &str = "season|series|serie|série|sæson|saeson|säsong|sasong|sesong|staffel|saison|temporada|stagione|seizoen|sezon|sezona|sezóna|sezonul|évad|kausi|tuotantokausi|сезон|σεζόν|σεζον|κύκλος|シーズン|시즌";
+    static FOLDER: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(&format!(
+            r"(?i)^(?:(?:(?:{WORD})[ ._-]*|s[ ._-]?)(?P<last>[0-9]{{1,2}}|(?:19|20)[0-9]{{2}})|(?P<first>[0-9]{{1,2}})(?:\.|ª|º|a|e|ère|ème|st|nd|rd|th)?[ ._-]*(?:{WORD})|第(?P<counted>[0-9]{{1,2}})(?:季|期|シーズン))(?: *\((?:19|20)[0-9]{{2}}\))?$"
+        ))
+    });
+    static SPECIALS: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^(?:specials?|specialer|speciale|speciali|especiales|especiais|spéciaux)$")
+    });
+    // A Mac can keep a letter and its accent apart.
+    let name: String = name(path).trim().nfc().collect();
+    if SPECIALS.is_match(&name) {
+        return Some(0);
+    }
+    let found = FOLDER.captures(&name)?;
+    let number = ["last", "first", "counted"]
+        .into_iter()
+        .find_map(|group| found.name(group))?;
+    number.as_str().parse().ok()
+}
+
+/// The word for an episode in the languages that Heya speaks, and near ones.
+const EPISODE: &str = "episode|ep|épisode|e\u{301}pisode|episodio|episódio|epizoda|afsnit|avsnitt|avsnit|folge|aflevering|odcinek|jakso|capítulo|capitulo|puntata|bölüm|серия|эпизод|επεισόδιο";
+
+/// A file in a season folder whose name starts with the number of its episode:
+/// `E06`, `Episode 6 - Title`, `E06-E07`. Returns whether that is so. The
+/// series is the folder above.
+fn alone(file: &str, season: i32, anime: bool, entry: &mut Entry) -> bool {
+    static ALONE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(&format!(
+            r"(?i)^(?:(?:{EPISODE}|e)\.?[ -]?(?P<list>[0-9]{{1,3}}(?:(?:-|[ ._-]*e)[0-9]{{1,3}})*)|第(?P<counted>[0-9]{{1,3}})(?:話|话|集|화))(?:v[0-9]{{1,2}})?(?:[ ._-]+(?P<rest>.+))?$"
+        ))
+    });
+    let Some(c) = ALONE.captures(file) else {
+        return false;
+    };
+    let rest = c.name("rest").map_or("", |m| m.as_str());
+    let list = c.name("list").or_else(|| c.name("counted"));
+    let Some(found) = list.and_then(|m| numbers(m.as_str())) else {
+        return false;
+    };
+    if special(rest) {
+        return false;
+    }
+    entry.season = Some(season);
+    entry.episodes = found;
+    entry.from_start = anime && season > 1;
+    true
 }
 
 // Words that mark a file as something other than a regular episode.
@@ -296,7 +344,7 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
     });
     static MARKED: LazyLock<Regex> = LazyLock::new(|| {
         pattern(&format!(
-            r"(?i)^(?:(?P<series>.+?)(?: -)? )?(?:(?:episode|ep)\.? ?(?P<number>[0-9]{{1,3}})|e(?P<short>[0-9]{{2,3}}))(?:v[0-9]{{1,2}})?{TAIL}"
+            r"(?i)^(?:(?P<series>.+?)(?: -)? )?(?:(?:{EPISODE})\.? ?(?P<number>[0-9]{{1,3}})|e(?P<short>[0-9]{{2,3}}))(?:v[0-9]{{1,2}})?{TAIL}"
         ))
     });
     static LEADING: LazyLock<Regex> = LazyLock::new(|| {
@@ -364,6 +412,13 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
         return Some(series.to_owned());
     }
 
+    if let Some(season) = folder
+        && !special(&tags)
+        && alone(file, season, anime, entry)
+    {
+        return Some(String::new());
+    }
+
     if anime
         && folder.is_none()
         && let Some(number) = bare_absolute(path)
@@ -388,7 +443,7 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
     let number: i32 = digits.parse().ok()?;
     let series = c.name("series").map_or("", |m| m.as_str());
     let title = c.name("title").map_or("", |m| m.as_str());
-    let show = super::series_folder(path).map(|folder| dated(folder).0);
+    let show = super::series_folder(path).map(|folder| super::named(folder).0);
     if number == 0
         || matches!(number, 264 | 265 | 266 | 480 | 576 | 720)
         || special(series)
@@ -456,7 +511,7 @@ pub fn episode(path: &Path, anime: bool, open: bool) -> Option<(Entry, String, O
     entry.title = file_title.clone();
     entry.year = year;
     if let Some(folder) = super::series_folder(path) {
-        let (prefix, folder_year) = dated(folder);
+        let (prefix, folder_year) = super::named(folder);
         let folder_title = clean(prefix);
         // A folder of a later season carries that season's name and year.
         let later = marked && later_season(&folder_title).is_some();
@@ -533,7 +588,7 @@ fn released(path: &Path, anime: bool, open: bool) -> Option<(Entry, String)> {
         return Some((entry, raw));
     }
     let number = *read.absolute.first()?;
-    let show = super::series_folder(path).map(|folder| dated(folder).0);
+    let show = super::series_folder(path).map(|folder| super::named(folder).0);
     if number == 0
         || read.absolute.len() > 100
         || matches!(number, 264 | 265 | 266 | 480 | 576 | 720 | 1080 | 2160)

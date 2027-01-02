@@ -29,7 +29,8 @@ fn a_season_and_an_episode_in_the_name() {
             // The title is a number.
             ("42 (2001)/Season 09/42.S09E11.1080p.mkv", "9x11", "9x11"),
             ("7-3-7 (2018)/Season 02/7-3-7.S02E03.mkv", "2x3", "2x3"),
-            ("42/Season 01/42.S01E01.mkv", "1x1", ""),
+            ("42/Season 01/42.S01E01.mkv", "1x1", "1x1"),
+            ("Shows/42/42.S01E01.mkv", "1x1", "1x1"),
             ("42 (2001)/Season 01/43.S01E01.mkv", "1x1", ""),
             (
                 "Quay (2010)/Season 05/Quay.2014.S05.Ep20.1080p.mkv",
@@ -137,5 +138,102 @@ fn a_film_with_lines_for_spaces() {
             (entry.title.as_str(), entry.year, issue),
             ("Night Ferry", Some(2021), None)
         );
+    }
+}
+
+/// Title, year, season and episodes of a file in a TV library.
+fn whole(path: &str) -> String {
+    let (entry, issue) = identify(Kind::Tv, path, &Sidecars::new(), None, None);
+    let Some(entry) = entry else {
+        return issue.unwrap_or_default().to_owned();
+    };
+    let year = entry
+        .year
+        .map_or(String::new(), |year| format!(" ({year})"));
+    format!("{}{year} {}", entry.title, said(&entry))
+}
+
+#[test]
+fn a_file_can_be_only_its_number_in_a_season_folder() {
+    for (path, is) in [
+        // The year of the series, with brackets and without.
+        ("Quay Calendar 1995/S01/E06.mkv", "Quay Calendar (1995) 1x6"),
+        ("Quay Ø 2003/S01/E14.mp4", "Quay Ø (2003) 1x14"),
+        ("Quay (2003)/S1/E6.mkv", "Quay (2003) 1x6"),
+        ("Shows/Quay/S02/Ep 06.mkv", "Quay 2x6"),
+        ("Quay/Season 2/Episode 6.mkv", "Quay 2x6"),
+        ("Quay/Season 2/Episode.6.1080p.WEB.mkv", "Quay 2x6"),
+        ("Quay/S02/06.mkv", "Quay 2x6"),
+        ("Quay/S02/06 - Low Water.mkv", "Quay 2x6"),
+        ("Quay/S02/E06 - Low Water.mkv", "Quay 2x6"),
+        ("Quay/S02/E06 Low Water.mkv", "Quay 2x6"),
+        ("Quay/S02/E06.Low.Water.mkv", "Quay 2x6"),
+        ("Quay/S02/E06 - 10 Boats.mkv", "Quay 2x6"),
+        ("Quay/S02/E06-E07.mkv", "Quay 2x6,7"),
+        ("Quay/S02/E06E07.mkv", "Quay 2x6,7"),
+        ("Quay/S02/E06-07.mkv", "Quay 2x6,7"),
+        ("Quay/Specials/E02.mkv", "Quay 0x2"),
+        ("Quay/S02/E00.mkv", "Quay 2x0"),
+        ("Quay/S2012/E06.mkv", "Quay 2012x6"),
+        ("Quay/S00/E02.mkv", "Quay 0x2"),
+        // The same in other languages.
+        ("Quay/Sæson 1/Afsnit 6.mkv", "Quay 1x6"),
+        ("Quay/Säsong 1/Avsnitt 6.mkv", "Quay 1x6"),
+        ("Quay/Sa\u{308}song 1/Avsnitt 6.mkv", "Quay 1x6"),
+        ("Quay/2. Staffel/Folge 06.mkv", "Quay 2x6"),
+        ("Quay/Saison 2/Épisode 6.mkv", "Quay 2x6"),
+        ("Quay/2ª Temporada/Capítulo 06.mkv", "Quay 2x6"),
+        ("Quay/Сезон 2/Серия 6.mkv", "Quay 2x6"),
+        ("Quay/第2季/第06集.mkv", "Quay 2x6"),
+        // A number that is no year belongs to the title.
+        ("Quay 10/S01/E06.mkv", "Quay 10 1x6"),
+        // A title that is only a number.
+        ("1923/S01/E01.mkv", "1923 1x1"),
+        ("42/S01/07.mkv", "42 1x7"),
+        ("42 (2001)/S01/E07.mkv", "42 (2001) 1x7"),
+        // A year between the series and its season is no title.
+        ("Quay/2019/S01/E07.mkv", "Quay 1x7"),
+        // Something else than an episode, or no number.
+        ("Quay/S02/E06 - Trailer.mkv", "unrecognized_name"),
+        ("Quay/S02/Low Water.mkv", "unrecognized_name"),
+        ("Quay/S02/00.mkv", "unrecognized_name"),
+        // No season, and nothing that is a series.
+        ("Quay/E06.mkv", "unrecognized_name"),
+        ("Quay/S4C/E06.mkv", "unrecognized_name"),
+        ("S01/E06.mkv", "unrecognized_name"),
+    ] {
+        assert_eq!(whole(path), is, "{path}");
+    }
+}
+
+#[test]
+fn a_folder_that_holds_one_season() {
+    for (folder, is) in [
+        ("S01", Some(1)),
+        ("s1", Some(1)),
+        ("Season 01", Some(1)),
+        ("Season 1 (2010)", Some(1)),
+        ("Series 1", Some(1)),
+        ("2nd Season", Some(2)),
+        ("Sesong 3", Some(3)),
+        ("Stagione 3", Some(3)),
+        ("Seizoen 3", Some(3)),
+        ("Sezon 3", Some(3)),
+        ("シーズン3", Some(3)),
+        ("S00", Some(0)),
+        ("S2012", Some(2012)),
+        ("S1080", None),
+        ("Specials", Some(0)),
+        // Series of their own.
+        ("S4C", None),
+        ("Season of Tides", None),
+        ("Seasons", None),
+        ("Series 7 The Quay", None),
+        ("The 3rd Season of Tides", None),
+        ("Quay S01", None),
+        ("24", None),
+        ("S", None),
+    ] {
+        assert_eq!(super::season(folder), is, "{folder}");
     }
 }
