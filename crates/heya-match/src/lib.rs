@@ -18,7 +18,7 @@ pub use reason::ALL_REASONS;
 use std::collections::{BTreeSet, HashMap};
 use uuid::Uuid;
 
-const RULES_VERSION: u32 = 1;
+const RULES_VERSION: u32 = 2;
 
 /// Compare one album at a time. Songs in the decision follow the order of the files.
 /// A record ID identifies a catalog entry even when no provider lists a MusicBrainz ID.

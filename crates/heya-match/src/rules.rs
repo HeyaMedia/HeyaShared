@@ -5,7 +5,7 @@ pub use crate::evidence::{
     same_volume, shop_number, store_number, tagged_number, title_pick, unguested, unique_barcode,
     unique_isrc, untagged,
 };
-pub use crate::release::{held, on_release, same_title};
+pub use crate::release::{held, on_release, same_title, supports_identifier};
 
 pub use crate::acoustic::{Assessment, Local, Verdict, assess, judge as fingerprint};
 pub use crate::release::{barcode_target, credited as barcode_credit, holds as barcode_holds};

@@ -65,7 +65,11 @@ The edition reports its fit, the number of matching files and whether the two le
 | No candidate fits the album name or credit | `Nothing` with `no_candidate_fits` |
 
 An album match does not require every song to match. An edition can remain `unjudged` if its tracks have no durations.
-A barcode alone cannot identify an album. Each file must have its own song on the release.
+Since rule version 2, an album ID or barcode needs at least one song with a matching title or ISRC and a compatible duration.
+If more than half the files clearly disagree, the album goes to review. A file without a duration casts no vote.
+Only songs on the tagged edition can support its release ID. A choice made by hand stays in place.
+For a barcode lookup, each file must still have its own song on the release.
+Call `rules::supports_identifier` to check a single track list as it arrives.
 
 ## Source
 

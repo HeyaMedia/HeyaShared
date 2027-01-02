@@ -186,20 +186,26 @@ fn titles(candidate: &Candidate) -> impl Iterator<Item = &str> {
     std::iter::once(candidate.title.as_str()).chain(candidate.aliases.iter().map(String::as_str))
 }
 
+fn release_id(record: &Candidate, value: &str) -> bool {
+    record.id.to_string().eq_ignore_ascii_case(value)
+        || record
+            .ids
+            .get("musicbrainz")
+            .is_some_and(|id| id.eq_ignore_ascii_case(value))
+}
+
+fn edition_id(edition: &crate::Edition, value: &str) -> bool {
+    edition.id.to_string().eq_ignore_ascii_case(value)
+        || edition
+            .ids
+            .get("musicbrainz_release")
+            .is_some_and(|id| id.eq_ignore_ascii_case(value))
+}
+
 fn has_id(record: &Candidate, key: &str, value: &str) -> bool {
     if key == "musicbrainz_release" {
         return !record.is_group
-            && (record.id.to_string().eq_ignore_ascii_case(value)
-                || record
-                    .ids
-                    .get("musicbrainz")
-                    .is_some_and(|id| id.eq_ignore_ascii_case(value))
-                || record.editions.iter().any(|e| {
-                    e.id.to_string().eq_ignore_ascii_case(value)
-                        || e.ids
-                            .get(key)
-                            .is_some_and(|id| id.eq_ignore_ascii_case(value))
-                }));
+            && (release_id(record, value) || record.editions.iter().any(|e| edition_id(e, value)));
     }
     record
         .ids
@@ -336,7 +342,7 @@ fn confirm(folder: &Folder, record: &Candidate, reason: &'static str) -> Answer 
     if tracks.is_empty() && !ours.iter().any(|(_, ms)| ms.is_some_and(|n| n > 0)) {
         return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
     }
-    if against_list(&ours, &tracks) {
+    if !supported(folder, record) || against_list(&ours, &tracks) {
         return Answer::review(reason::ALBUM_TRACKS_DIFFER);
     }
     let mut answer = Answer::matched(record.id, reason);
@@ -356,6 +362,41 @@ fn songs(folder: &Folder) -> Vec<(String, Option<i64>)> {
         .iter()
         .map(|f| (f.title.clone(), f.duration_ms))
         .collect()
+}
+
+/// A different edition must not vouch for the one named in the files.
+fn supported(folder: &Folder, record: &Candidate) -> bool {
+    let ids = album_ids(folder);
+    let fits =
+        |edition: &crate::Edition| release::supports_identifier(&folder.files, &edition.songs);
+    if !ids.is_empty() && ids.iter().all(|(key, value)| has_id(record, key, value)) {
+        return record.editions.iter().any(|edition| {
+            let named = match ids.get("musicbrainz_release") {
+                Some(id) => {
+                    edition_id(edition, id) || edition.id == record.id && release_id(record, id)
+                }
+                None => record.is_group || edition.id == record.id,
+            };
+            named && fits(edition)
+        });
+    }
+    let Some(code) = barcode(&folder.files) else {
+        return true;
+    };
+    // The title can lead to this record before the barcode lookup runs.
+    let mut printed = record
+        .editions
+        .iter()
+        .filter(|e| carries(e, &code))
+        .peekable();
+    printed.peek().is_none() || printed.any(fits)
+}
+
+fn carries(edition: &crate::Edition, code: &str) -> bool {
+    edition
+        .barcode
+        .as_deref()
+        .is_some_and(|b| same_code(code, b))
 }
 
 fn by_id(folder: &Folder, ids: &Ids, candidates: &[Candidate]) -> Answer {
@@ -454,6 +495,9 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
         {
             return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
         }
+        if !folder.manual && !supported(folder, record) {
+            return Answer::review(reason::ALBUM_TRACKS_DIFFER);
+        }
         return Answer::matched(
             id,
             if folder.manual {
@@ -517,6 +561,14 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     }
     if let Some(id) = release::by_barcode(folder, candidates) {
         return Answer::matched(id, reason::BARCODE);
+    }
+    if let Some(code) = barcode(&folder.files)
+        && candidates
+            .iter()
+            .flat_map(|record| &record.editions)
+            .any(|edition| carries(edition, &code))
+    {
+        return Answer::review(reason::ALBUM_TRACKS_DIFFER);
     }
     if alike.is_empty() {
         Answer::none(reason::NO_CANDIDATE_FITS)

@@ -181,7 +181,7 @@ fn the_folder_cases() {
         }
         candidates.push(record);
         let decision = match_folder(&files, &candidates);
-        assert_eq!(decision.rules_version, 1);
+        assert_eq!(decision.rules_version, 2);
         for answer in std::iter::once(&decision.album).chain(&decision.songs) {
             assert!(
                 answer
@@ -368,6 +368,114 @@ fn a_withdrawn_tag_no_longer_blocks_a_listed_recording() {
         match_folder(&folder, &[record]).songs[0].outcome,
         Outcome::Match(FIRST)
     );
+}
+
+#[test]
+fn a_release_number_needs_a_song_on_that_edition() {
+    let (mut folder, mut record) = fixture();
+    let id = Uuid::from_u128(0x0000_0000_0000_4000_8000_0000_0000_0321);
+    folder
+        .ids
+        .insert("musicbrainz_release".into(), id.to_string());
+    record.is_group = false;
+    record.id = id;
+    record.editions[0].id = id;
+    let mut other = record.editions[0].clone();
+    other.id = RELEASE;
+    record.editions.push(other);
+    for song in &mut record.editions[0].songs {
+        song.title = "Slate Orchard".into();
+    }
+    let decision = match_folder(&folder, std::slice::from_ref(&record));
+    assert_eq!(
+        result(&decision.album),
+        (Outcome::Review, "album_tracks_differ")
+    );
+    assert_eq!(decision.edition.id, None);
+    folder.current = Some(id);
+    assert_eq!(
+        match_folder(&folder, std::slice::from_ref(&record))
+            .album
+            .outcome,
+        Outcome::Review
+    );
+    folder.manual = true;
+    assert_eq!(
+        result(&match_folder(&folder, &[record]).album),
+        (Outcome::Match(id), "manual")
+    );
+}
+
+#[test]
+fn a_shop_number_needs_a_title_or_recording_code_and_a_length() {
+    let (mut folder, mut record) = fixture();
+    folder.ids.insert("apple".into(), "7521".into());
+    folder.files.truncate(1);
+    record.ids = folder.ids.clone();
+    record.is_group = false;
+    record.id = RELEASE;
+    let decide = |folder: &Folder, record: &Candidate| {
+        match_folder(folder, std::slice::from_ref(record))
+            .album
+            .outcome
+    };
+    record.editions[0].songs[0].title = "Paper Dune".into();
+    assert_eq!(decide(&folder, &record), Outcome::Review);
+    record.editions[0].songs[0]
+        .aliases
+        .push(folder.files[0].title.clone());
+    assert_eq!(decide(&folder, &record), Outcome::Match(RELEASE));
+    record.editions[0].songs[0].aliases.clear();
+    folder.files[0].isrc = "XY-ABC-15-34567".into();
+    record.editions[0].songs[0]
+        .ids
+        .insert("isrc".into(), "XYABC1534567".into());
+    assert_eq!(decide(&folder, &record), Outcome::Match(RELEASE));
+    for length in [None, Some(0), Some(410_000)] {
+        record.editions[0].songs[0].duration_ms = length;
+        assert_eq!(decide(&folder, &record), Outcome::Review);
+    }
+    record.editions.clear();
+    assert_eq!(decide(&folder, &record), Outcome::Review);
+}
+
+#[test]
+fn one_hit_cannot_outvote_a_clear_majority_against_the_identifier() {
+    let (mut folder, mut record) = fixture();
+    folder.ids.insert("deezer".into(), "576".into());
+    record.ids = folder.ids.clone();
+    record.is_group = false;
+    record.id = RELEASE;
+    folder.files[1].title = "Folded Lake".into();
+    let decide = |folder: &Folder| {
+        match_folder(folder, std::slice::from_ref(&record))
+            .album
+            .outcome
+    };
+    assert_eq!(decide(&folder), Outcome::Match(RELEASE));
+    folder.files.push(File {
+        title: "Tin Petal".into(),
+        ..Default::default()
+    });
+    assert_eq!(decide(&folder), Outcome::Match(RELEASE));
+    folder.files[2].duration_ms = Some(170_000);
+    assert_eq!(decide(&folder), Outcome::Review);
+}
+
+#[test]
+fn an_unsupported_barcode_is_doubtful_even_with_the_same_album_title() {
+    let (mut folder, mut record) = fixture();
+    folder.files[0].tags.barcode = "12345670".into();
+    record.editions[0].barcode = Some("12345670".into());
+    for song in &mut record.editions[0].songs {
+        song.title = "Violet Screw".into();
+    }
+    for title in [folder.title.clone(), "Mica Dust".into()] {
+        record.title = title;
+        let answer = match_folder(&folder, std::slice::from_ref(&record));
+        assert_eq!(answer.album.outcome, Outcome::Review);
+        assert_eq!(answer.edition.id, None);
+    }
 }
 
 #[test]

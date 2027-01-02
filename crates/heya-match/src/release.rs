@@ -1,7 +1,7 @@
 //! Check which tracks support a release and when a barcode identifies it.
 use crate::{
-    Candidate as BarcodeRelease, Folder, Track as EditionSong,
-    evidence::{album_artist, barcode, plain, same_code, unguested},
+    Candidate as BarcodeRelease, File, Folder, Track as EditionSong,
+    evidence::{album_artist, barcode, isrc, plain, recording_code, same_code, unguested},
     versions::{only_fit as near, same_cut},
 };
 use std::collections::HashSet;
@@ -79,6 +79,63 @@ fn name(title: &str) -> String {
     }
     unguested(&text)
 }
+
+/// An album number can be copied to unrelated files. Require a song with
+/// both an identity and a length on this edition. Unknowns cast no vote.
+#[must_use]
+pub fn supports_identifier(files: &[File], tracks: &[EditionSong]) -> bool {
+    let songs: Vec<_> = tracks
+        .iter()
+        .map(|track| {
+            let titles: Vec<_> = std::iter::once(&track.title)
+                .chain(&track.aliases)
+                .map(|title| name(title))
+                .filter(|title| !title.is_empty())
+                .collect();
+            let codes: Vec<_> = track
+                .ids
+                .get("isrc")
+                .into_iter()
+                .flat_map(|value| value.split([';', '/', ',']))
+                .filter_map(isrc)
+                .collect();
+            (titles, codes, track.duration_ms)
+        })
+        .collect();
+    let mut found = false;
+    let mut against = 0;
+    for file in files {
+        let Some(length) = file.duration_ms.filter(|ms| *ms > 0) else {
+            continue;
+        };
+        let title = name(&file.title);
+        let code = recording_code(file);
+        if title.is_empty() && code.is_none() {
+            continue;
+        }
+        let mut uncertain = tracks.is_empty();
+        let agrees = songs.iter().any(|(titles, codes, duration)| {
+            if !titles.contains(&title) && !code.as_ref().is_some_and(|id| codes.contains(id)) {
+                let named = !title.is_empty() && !titles.is_empty();
+                let coded = code.is_some() && !codes.is_empty();
+                uncertain |= !named && !coded;
+                return false;
+            }
+            let Some(theirs) = duration.filter(|ms| *ms > 0) else {
+                uncertain = true;
+                return false;
+            };
+            near(length, theirs)
+        });
+        found |= agrees;
+        against += usize::from(!agrees && !uncertain);
+        if against > files.len() / 2 {
+            return false;
+        }
+    }
+    found
+}
+
 /// Whether one of the release's artists, or its whole credit, is a name in the
 /// tag or starts with one as a whole word.
 pub fn credited(tag: &str, release: &BarcodeRelease) -> bool {
@@ -143,7 +200,7 @@ pub fn by_barcode(folder: &Folder, candidates: &[BarcodeRelease]) -> Option<Uuid
         }) else {
             continue;
         };
-        if holds(&songs, &edition.songs) {
+        if holds(&songs, &edition.songs) && supports_identifier(&folder.files, &edition.songs) {
             fitting.push((release, &edition.songs));
         }
     }
