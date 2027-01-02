@@ -84,6 +84,17 @@ fn name(title: &str) -> String {
 /// both an identity and a length on this edition. Unknowns cast no vote.
 #[must_use]
 pub fn supports_identifier(files: &[File], tracks: &[EditionSong]) -> bool {
+    identifier_agrees(files, tracks) == Some(true)
+}
+
+/// None means the songs give no evidence for or against the number.
+pub(crate) fn identifier_agrees(files: &[File], tracks: &[EditionSong]) -> Option<bool> {
+    if !tracks
+        .iter()
+        .any(|t| t.duration_ms.is_some_and(|ms| ms > 0))
+    {
+        return None;
+    }
     let songs: Vec<_> = tracks
         .iter()
         .map(|track| {
@@ -113,7 +124,7 @@ pub fn supports_identifier(files: &[File], tracks: &[EditionSong]) -> bool {
         if title.is_empty() && code.is_none() {
             continue;
         }
-        let mut uncertain = tracks.is_empty();
+        let mut uncertain = false;
         let agrees = songs.iter().any(|(titles, codes, duration)| {
             if !titles.contains(&title) && !code.as_ref().is_some_and(|id| codes.contains(id)) {
                 let named = !title.is_empty() && !titles.is_empty();
@@ -130,10 +141,10 @@ pub fn supports_identifier(files: &[File], tracks: &[EditionSong]) -> bool {
         found |= agrees;
         against += usize::from(!agrees && !uncertain);
         if against > files.len() / 2 {
-            return false;
+            return Some(false);
         }
     }
-    found
+    (found || against > 0).then_some(found)
 }
 
 /// Whether one of the release's artists, or its whole credit, is a name in the

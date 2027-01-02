@@ -68,6 +68,7 @@ An album match does not require every song to match. An edition can remain `unju
 Since rule version 2, an album ID or barcode needs at least one song with a matching title or ISRC and a compatible duration.
 If more than half the files clearly disagree, the album goes to review. A file without a duration casts no vote.
 Only songs on the tagged edition can support its release ID. A choice made by hand stays in place.
+A missing list or missing durations leave an existing match in place and send a new one to review.
 For a barcode lookup, each file must still have its own song on the release.
 Call `rules::supports_identifier` to check a single track list as it arrives.
 

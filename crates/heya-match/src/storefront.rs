@@ -367,18 +367,19 @@ fn songs(folder: &Folder) -> Vec<(String, Option<i64>)> {
 /// A different edition must not vouch for the one named in the files.
 fn supported(folder: &Folder, record: &Candidate) -> bool {
     let ids = album_ids(folder);
-    let fits =
-        |edition: &crate::Edition| release::supports_identifier(&folder.files, &edition.songs);
+    let current = folder.current == Some(record.id);
+    let fits = |edition: &crate::Edition| {
+        release::identifier_agrees(&folder.files, &edition.songs).unwrap_or(current)
+    };
     if !ids.is_empty() && ids.iter().all(|(key, value)| has_id(record, key, value)) {
-        return record.editions.iter().any(|edition| {
-            let named = match ids.get("musicbrainz_release") {
-                Some(id) => {
-                    edition_id(edition, id) || edition.id == record.id && release_id(record, id)
-                }
-                None => record.is_group || edition.id == record.id,
-            };
-            named && fits(edition)
-        });
+        let named = |edition: &&crate::Edition| match ids.get("musicbrainz_release") {
+            Some(id) => {
+                edition_id(edition, id) || edition.id == record.id && release_id(record, id)
+            }
+            None => record.is_group || edition.id == record.id,
+        };
+        let mut editions = record.editions.iter().filter(named).peekable();
+        return current && editions.peek().is_none() || editions.any(fits);
     }
     let Some(code) = barcode(&folder.files) else {
         return true;
@@ -470,10 +471,11 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     if folder.files.is_empty() {
         return Answer::none(reason::NO_FILES);
     }
-    if folder
-        .files
-        .iter()
-        .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
+    if folder.current.is_none()
+        && folder
+            .files
+            .iter()
+            .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
         && candidates
             .iter()
             .all(|c| c.editions.iter().all(|e| e.songs.is_empty()))
@@ -484,18 +486,7 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
         let Some(record) = candidates.iter().find(|r| r.id == id) else {
             return Answer::review(reason::CURRENT_MISSING);
         };
-        if record.pending {
-            return Answer::review(reason::INCOMPLETE_LIST);
-        }
-        if record.editions.iter().all(|e| e.songs.is_empty())
-            && folder
-                .files
-                .iter()
-                .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
-        {
-            return Answer::review(reason::MISSING_LENGTHS_AND_LIST);
-        }
-        if !folder.manual && !supported(folder, record) {
+        if !folder.manual && !record.pending && !supported(folder, record) {
             return Answer::review(reason::ALBUM_TRACKS_DIFFER);
         }
         return Answer::matched(

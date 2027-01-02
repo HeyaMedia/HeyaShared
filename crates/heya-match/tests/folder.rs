@@ -407,6 +407,37 @@ fn a_release_number_needs_a_song_on_that_edition() {
 }
 
 #[test]
+fn missing_evidence_leaves_an_existing_match_in_place() {
+    let (mut folder, mut record) = fixture();
+    folder.ids.insert("apple".into(), "8634".into());
+    record.ids = folder.ids.clone();
+    record.is_group = false;
+    record.id = RELEASE;
+    let compare = |folder: &Folder, record: &Candidate| {
+        let records = std::slice::from_ref(record);
+        assert_eq!(match_folder(folder, records).album.outcome, Outcome::Review);
+        let mut existing = folder.clone();
+        existing.current = Some(RELEASE);
+        assert_eq!(
+            result(&match_folder(&existing, records).album),
+            (Outcome::Match(RELEASE), "current")
+        );
+    };
+    for track in &mut record.editions[0].songs {
+        track.duration_ms = None;
+    }
+    compare(&folder, &record);
+    record.editions[0].songs.clear();
+    compare(&folder, &record);
+    record.editions.clear();
+    compare(&folder, &record);
+    for file in &mut folder.files {
+        file.duration_ms = None;
+    }
+    compare(&folder, &record);
+}
+
+#[test]
 fn a_shop_number_needs_a_title_or_recording_code_and_a_length() {
     let (mut folder, mut record) = fixture();
     folder.ids.insert("apple".into(), "7521".into());
