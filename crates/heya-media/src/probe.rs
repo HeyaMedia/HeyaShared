@@ -96,7 +96,14 @@ pub async fn output(
         if bytes.len() as u64 > limit {
             return Ok(None);
         }
-        Ok(child.wait().await?.success().then_some(bytes))
+        let status = child.wait().await?;
+        // So ends what stands in front of a program that it cannot start. That
+        // says nothing about the file.
+        anyhow::ensure!(
+            !matches!(status.code(), Some(126 | 127)),
+            "start media inspector"
+        );
+        Ok(status.success().then_some(bytes))
     });
     inspect.await.context("media inspection timed out")?
 }
@@ -394,6 +401,8 @@ mod run_tests {
         );
         assert!(run("printf hello", 4, SHORT).await.unwrap().is_none());
         assert!(run("exit 1", 4, SHORT).await.unwrap().is_none());
+        let missing = crate::low::command("heya-has-no-such-program");
+        assert!(output(&AtOnce, missing, 4, SHORT).await.is_err());
         let soon = Duration::from_millis(100);
         assert!(run("exec sleep 20", 4, soon).await.is_err());
     }
