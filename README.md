@@ -50,7 +50,7 @@ Run `git config core.hooksPath .githooks` once. Then Git looks for secrets, priv
 
 ## Help
 
-[Contribute](CONTRIBUTING.md) explains how to test a change and send it.
+[Contribute](CONTRIBUTING.md) explains how to test a change and send it. Report problems in the [issues of Heya](https://github.com/HeyaMedia/Heya/issues), and ask in the [discussions](https://github.com/HeyaMedia/Heya/discussions).
 
 ## License
 
