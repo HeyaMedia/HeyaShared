@@ -29,6 +29,18 @@ On a folder, `musicbrainz` names a release group and `musicbrainz_release` names
 On a file, `musicbrainz` names a recording. Album tags use `musicbrainz_releasegroup`, `musicbrainz_release`, `apple_album` and `deezer_album`.
 Use `File::isrc` for the International Standard Recording Code (ISRC). Use the key `isrc` on tracks and recordings.
 
+### Data that arrives in stages
+
+Use `heya_match::rules` when a lookup returns titles before the caller can read the track lists.
+Pass `TitleEvidence::Provisional` to `title_pick` to identify a unique title, year and credit at this stage.
+This option permits a pick when lengths and lists are missing or a record is pending.
+The caller must still check the record before it accepts the match.
+The default `match_folder` behavior keeps those cases in review.
+
+Use `Coverage` to compare each list as it arrives.
+A release group can cover all the files across several editions.
+Only the songs on one edition count toward a win by track list.
+
 ## Defaults
 
 Use `None` for an unknown duration or position. Positions start at one.
