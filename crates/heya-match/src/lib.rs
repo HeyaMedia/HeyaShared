@@ -7,3 +7,5 @@ pub use model::*;
 mod release;
 
 mod storefront;
+
+mod edition;
