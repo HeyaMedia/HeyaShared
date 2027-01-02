@@ -15,6 +15,10 @@ updates:
     ignore:
       # Our own crates move by hand, to a fixed revision.
       - dependency-name: "heya-*"
+      # AirPlay shares 0.4 with the server's certificate parser through der-parser.
+      # The new rand features in 0.5 are unused and would cost a second copy.
+      - dependency-name: "num-bigint"
+        versions: [">=0.5, <0.6"]
 
   - package-ecosystem: github-actions
     directories: ["/"]
