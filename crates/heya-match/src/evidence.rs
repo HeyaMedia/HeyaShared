@@ -393,35 +393,42 @@ pub fn recording_code(file: &File) -> Option<String> {
     )
 }
 
-pub fn store_clue(files: &[File], album: bool) -> Option<u64> {
-    let number = |key: &str, letter| {
-        unique(
-            files
-                .iter()
-                .filter_map(|file| store_number(file.ids.get(key)?, letter)),
-        )
-    };
-    let (a, b) = if album {
-        (
-            number("musicbrainz_releasegroup", 'b'),
-            number("musicbrainz_release", 'd'),
-        )
-    } else {
-        (
-            number("musicbrainz", 'e'),
-            unique(files.iter().filter_map(|file| {
-                file.ids
-                    .get("deezer")?
-                    .trim()
-                    .parse::<u64>()
-                    .ok()
-                    .filter(|n| *n > 0)
-            })),
-        )
-    };
+/// Join the two numbers that can name the same shop entry.
+pub fn combine_numbers(a: Option<u64>, b: Option<u64>) -> Option<u64> {
     match (a, b) {
         (Some(a), Some(b)) if a != b => None,
         _ => a.or(b),
+    }
+}
+
+pub fn tagged_number<'a>(tags: impl Iterator<Item = &'a str>, letter: char) -> Option<u64> {
+    unique(tags.filter_map(|v| store_number(v, letter)))
+}
+
+pub fn shop_number<'a>(tags: impl Iterator<Item = &'a str>) -> Option<u64> {
+    unique(tags.filter_map(|v| v.trim().parse::<u64>().ok().filter(|n| *n > 0)))
+}
+
+pub fn unique_isrc<'a>(tags: impl Iterator<Item = &'a str>) -> Option<String> {
+    unique(tags.flat_map(|v| v.split([';', '/', ','])).filter_map(isrc))
+}
+
+pub fn store_clue(files: &[File], album: bool) -> Option<u64> {
+    let values = |key: &'static str| {
+        files
+            .iter()
+            .filter_map(move |file| file.ids.get(key).map(String::as_str))
+    };
+    if album {
+        combine_numbers(
+            tagged_number(values("musicbrainz_releasegroup"), 'b'),
+            tagged_number(values("musicbrainz_release"), 'd'),
+        )
+    } else {
+        combine_numbers(
+            tagged_number(values("musicbrainz"), 'e'),
+            shop_number(values("deezer")),
+        )
     }
 }
 
@@ -659,5 +666,47 @@ mod provisional {
             assert_eq!(pick(TitleEvidence::Provisional), Some(0));
             assert_eq!(pick(TitleEvidence::Files { measured: false }), None);
         }
+    }
+}
+pub fn agreed_shop_id(rows: Vec<(String, String, String)>) -> Ids {
+    if rows.iter().any(|(_, lo, hi)| lo != hi) {
+        return Ids::new();
+    }
+    // Ask one source for its own ID. File tags do not establish a crosswalk.
+    let mut ids = Ids::new();
+    for (key, value, _) in rows {
+        if value.len() <= 18
+            && value
+                .parse::<u64>()
+                .is_ok_and(|n| n > 0 && n.to_string() == value)
+        {
+            let scheme = if key.contains("deezer") {
+                "deezer"
+            } else {
+                "apple"
+            };
+            ids.insert(scheme.to_owned(), value);
+            break;
+        }
+    }
+    ids
+}
+
+#[cfg(test)]
+mod numbers {
+    use super::*;
+    #[test]
+    fn conflicting_file_tags_cannot_select_an_id() {
+        assert_eq!(combine_numbers(Some(98), Some(97)), None);
+        assert_eq!(shop_number(["0", "82", "082"].into_iter()), Some(82));
+        assert_eq!(
+            unique_isrc(["XYZZZ2034567;xy-zzz-20-34567"].into_iter()),
+            Some("XYZZZ2034567".into())
+        );
+        assert_eq!(
+            unique_isrc(["XYZZZ2034567", "XYZZZ2034568"].into_iter()),
+            None
+        );
+        assert!(agreed_shop_id(vec![("apple".into(), "21".into(), "22".into())]).is_empty());
     }
 }
