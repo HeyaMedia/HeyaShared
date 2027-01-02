@@ -23,25 +23,6 @@ fn another_remixer<'a>(
     titles.all(|title| other_names(file, title, album))
 }
 
-#[cfg(test)]
-mod remixer_tests {
-    use super::another_remixer;
-
-    #[test]
-    fn a_record_of_another_remixer_is_not_taken() {
-        let refused = |file, titles: &[&str]| {
-            let titles: Vec<String> = titles.iter().map(|title| (*title).into()).collect();
-            another_remixer(file, titles.iter(), "")
-        };
-        assert!(refused("Song (Tilo Amber remix)", &["Song (Rivela remix)"]));
-        assert!(!refused(
-            "Song (Tilo Amber remix)",
-            &["Song (Rivela remix)", "Song (Tilo Amber Mix)"]
-        ));
-        assert!(!refused("Song (Tilo Amber remix)", &["Song"]));
-    }
-}
-
 fn letters_apart(a: &str, b: &str) -> usize {
     let b: Vec<char> = b.chars().collect();
     let mut row: Vec<usize> = (0..=b.len()).collect();
@@ -150,4 +131,23 @@ pub(crate) fn check(
                 .any(|t| key(t).0 == wanted)
     });
     (far || other).then(|| Answer::review("tagged_id_contradicts"))
+}
+
+#[cfg(test)]
+mod remixer_tests {
+    use super::another_remixer;
+
+    #[test]
+    fn a_record_of_another_remixer_is_not_taken() {
+        let refused = |file, titles: &[&str]| {
+            let titles: Vec<String> = titles.iter().map(|title| (*title).into()).collect();
+            another_remixer(file, titles.iter(), "")
+        };
+        assert!(refused("Song (Tilo Amber remix)", &["Song (Rivela remix)"]));
+        assert!(!refused(
+            "Song (Tilo Amber remix)",
+            &["Song (Rivela remix)", "Song (Tilo Amber Mix)"]
+        ));
+        assert!(!refused("Song (Tilo Amber remix)", &["Song"]));
+    }
 }

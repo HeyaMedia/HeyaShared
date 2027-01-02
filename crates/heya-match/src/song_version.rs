@@ -220,7 +220,7 @@ fn other(
     usual: bool,
 ) -> Option<Uuid> {
     let candidates = versions;
-    let (stem, versions) = parts(&song.title);
+    let (stem, versions) = parts(song.title);
 
     let fitting = candidates
         .iter()

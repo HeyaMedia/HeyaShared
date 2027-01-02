@@ -43,7 +43,7 @@ const ONLY_FIT_PART: u64 = 10;
 pub const STORE_CLOCK_MS: u64 = 1_000;
 /// A tag can be wrong when its record is further off than this and than a
 /// tenth. Under 5% of entries with one ISRC are.
-pub const FAR_MS: u64 = 10_000;
+pub const FAR_MS: u64 = 10 * STORE_CLOCK_MS;
 
 /// Whether two lengths can be one cut.
 #[must_use]

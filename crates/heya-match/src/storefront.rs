@@ -340,6 +340,16 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
     if folder.files.is_empty() {
         return Answer::none("no_files");
     }
+    if folder
+        .files
+        .iter()
+        .all(|f| f.duration_ms.is_none_or(|ms| ms <= 0))
+        && candidates
+            .iter()
+            .all(|c| c.editions.iter().all(|e| e.songs.is_empty()))
+    {
+        return Answer::review("missing_lengths_and_list");
+    }
     if candidates.is_empty() {
         return Answer::none("no_candidates");
     }
@@ -396,7 +406,14 @@ pub fn album(folder: &Folder, candidates: &[Candidate]) -> Answer {
             fitting.push((held.in_one, id));
         }
         if let Some(id) = winner(&mut fitting, ours.len()) {
-            return confirm(folder, alike[&id].0, "album_tracks");
+            let record = alike[&id].0;
+            let mut answer = confirm(folder, record, "album_tracks");
+            if let Some(number) = store_clue(&folder.files, true)
+                && record.ids.get("deezer") == Some(&number.to_string())
+            {
+                answer.reasons.push("store_clue");
+            }
+            return answer;
         }
     }
     if let Some(id) = release::by_barcode(folder, candidates) {

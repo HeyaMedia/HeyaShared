@@ -460,6 +460,54 @@ pub fn judge(local: &Local, hits: &[Fingerprint]) -> Verdict {
     }
 }
 
+fn mbid_of(hit: &Fingerprint) -> Option<Uuid> {
+    hit.recording.ids.get("musicbrainz")?.parse().ok()
+}
+
+pub fn choose(folder: &Folder, album: Option<&Candidate>, file: &File) -> Answer {
+    let local = Local {
+        title: Some(file.title.clone()),
+        stem: file.stem.clone(),
+        artist: (!file.artists.is_empty()).then(|| file.artists.join(" & ")),
+        duration_ms: file.duration_ms.unwrap_or_default(),
+        mbid: file.ids.get("musicbrainz").and_then(|id| id.parse().ok()),
+        album_title: album_name(folder).into(),
+        bound: album.map(|a| {
+            (
+                a.title.clone(),
+                if a.is_group { Some(a.id) } else { a.group },
+            )
+        }),
+    };
+    let hits = &file.fingerprints;
+    match judge(&local, hits) {
+        Verdict::Miss => Answer::none("fingerprint_miss"),
+        Verdict::Review => {
+            let mut reasons = BTreeSet::new();
+            for hit in hits {
+                let evidence = assess(&local, hit);
+                if evidence.plausible() {
+                    reasons.extend(evidence.held);
+                }
+            }
+            let mut answer = Answer::review("fingerprint_review");
+            answer.reasons.extend(reasons);
+            answer
+        }
+        Verdict::Accept {
+            index,
+            alternatives,
+        } => {
+            let mut answer = Answer::matched(hits[index].recording.id, "fingerprint");
+            answer.reasons.extend(assess(&local, &hits[index]).agreed);
+            if alternatives > 0 {
+                answer.reasons.push("alternatives")
+            }
+            answer
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -532,54 +580,6 @@ mod tests {
         }
         for local in ["Terra", "Ticks", "Yve"] {
             assert!(!artist_agrees(local, &both), "{local}");
-        }
-    }
-}
-
-fn mbid_of(hit: &Fingerprint) -> Option<Uuid> {
-    hit.recording.ids.get("musicbrainz")?.parse().ok()
-}
-
-pub fn choose(folder: &Folder, album: Option<&Candidate>, file: &File) -> Answer {
-    let local = Local {
-        title: Some(file.title.clone()),
-        stem: file.stem.clone(),
-        artist: (!file.artists.is_empty()).then(|| file.artists.join(" & ")),
-        duration_ms: file.duration_ms.unwrap_or_default(),
-        mbid: file.ids.get("musicbrainz").and_then(|id| id.parse().ok()),
-        album_title: album_name(folder).into(),
-        bound: album.map(|a| {
-            (
-                a.title.clone(),
-                if a.is_group { Some(a.id) } else { a.group },
-            )
-        }),
-    };
-    let hits = &file.fingerprints;
-    match judge(&local, hits) {
-        Verdict::Miss => Answer::none("fingerprint_miss"),
-        Verdict::Review => {
-            let mut reasons = BTreeSet::new();
-            for hit in hits {
-                let evidence = assess(&local, hit);
-                if evidence.plausible() {
-                    reasons.extend(evidence.held);
-                }
-            }
-            let mut answer = Answer::review("fingerprint_review");
-            answer.reasons.extend(reasons);
-            answer
-        }
-        Verdict::Accept {
-            index,
-            alternatives,
-        } => {
-            let mut answer = Answer::matched(hits[index].recording.id, "fingerprint");
-            answer.reasons.extend(assess(&local, &hits[index]).agreed);
-            if alternatives > 0 {
-                answer.reasons.push("alternatives")
-            }
-            answer
         }
     }
 }

@@ -1,9 +1,9 @@
 //! Read music tags and compare titles and credits.
 use crate::{File, Folder, Ids};
-use std::collections::BTreeSet;
+
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 use uuid::Uuid;
-fn issued(id: &str) -> bool {
+pub fn issued(id: &str) -> bool {
     Uuid::parse_str(id.trim()).is_ok_and(|id| (1..=8).contains(&id.get_version_num()))
 }
 
@@ -180,10 +180,6 @@ pub fn untagged(title: &str) -> Vec<&str> {
         readings.push(short.trim_end_matches([' ', '-']));
     }
     readings
-}
-
-pub fn year(date: Option<&str>) -> Option<i32> {
-    date?.get(..4)?.parse().ok()
 }
 
 // Our artist is the whole credit or one of its names. A folder names one
@@ -475,7 +471,13 @@ pub fn album_name(folder: &Folder) -> &str {
     ) {
         return album;
     }
-    folder.name.trim()
+    let name = folder.name.trim().trim_end_matches('/');
+    let album = if disc(name) {
+        name.rsplit_once('/').map_or("", |(parent, _)| parent)
+    } else {
+        name
+    };
+    album.rsplit('/').next().unwrap_or_default()
 }
 
 pub fn album_artist(folder: &Folder) -> &str {
@@ -497,6 +499,56 @@ pub fn album_artist(folder: &Folder) -> &str {
         artist
     }
 }
+#[cfg(test)]
+mod tag_cases {
+    use super::*;
+    #[test]
+    fn artist_and_title_readings() {
+        for (a, b, lead) in [
+            ("Amber Vale", "Tilo feat. Amber Vale", false),
+            ("Tilo", "Tilo & Oryn", true),
+            ("Or", "Oryn", false),
+        ] {
+            assert_eq!(leads(a, b), lead);
+        }
+        for name in ["VA", "Various Artists", "群星", "Diverse kunstnere"] {
+            assert!(everyone(name));
+        }
+        assert!(!everyone("Various Kites"));
+        assert!(same_volume("Quartz 07", "Quartz Vol. 7"));
+        assert_eq!(untagged("Moon Jet EP WEB"), ["Moon Jet EP", "Moon Jet"]);
+        assert_eq!(
+            bare_song("Pale Mist (feat. Fael) [Original Mix]"),
+            Some(("Pale Mist".into(), vec!["Fael".into()]))
+        );
+        assert_eq!(bare_song("Pale Mist (Live)"), None);
+    }
+    #[test]
+    fn only_valid_codes_are_evidence() {
+        for (raw, expected) in [
+            ("1234-5670", Some("12345670")),
+            ("00000000", None),
+            ("12345671", None),
+        ] {
+            assert_eq!(gtin(raw).as_deref(), expected);
+        }
+        assert_eq!(
+            store_number("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbb00123", 'b'),
+            Some(123)
+        );
+    }
+}
+
+fn disc(folder: &str) -> bool {
+    let name = folder.rsplit('/').next().unwrap_or(folder).to_lowercase();
+    ["cd", "disc", "disk"].iter().any(|word| {
+        name.strip_prefix(word).is_some_and(|number| {
+            let number = number.trim_matches([' ', '-', '_', '.']);
+            !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())
+        })
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -537,44 +589,5 @@ mod tests {
         ] {
             assert_eq!(isrc(tag), None, "{tag}");
         }
-    }
-}
-#[cfg(test)]
-mod tag_cases {
-    use super::*;
-    #[test]
-    fn artist_and_title_readings() {
-        for (a, b, lead) in [
-            ("Amber Vale", "Tilo feat. Amber Vale", false),
-            ("Tilo", "Tilo & Oryn", true),
-            ("Or", "Oryn", false),
-        ] {
-            assert_eq!(leads(a, b), lead);
-        }
-        for name in ["VA", "Various Artists", "群星", "Diverse kunstnere"] {
-            assert!(everyone(name));
-        }
-        assert!(!everyone("Various Kites"));
-        assert!(same_volume("Quartz 07", "Quartz Vol. 7"));
-        assert_eq!(untagged("Moon Jet EP WEB"), ["Moon Jet EP", "Moon Jet"]);
-        assert_eq!(
-            bare_song("Pale Mist (feat. Fael) [Original Mix]"),
-            Some(("Pale Mist".into(), vec!["Fael".into()]))
-        );
-        assert_eq!(bare_song("Pale Mist (Live)"), None);
-    }
-    #[test]
-    fn only_valid_codes_are_evidence() {
-        for (raw, expected) in [
-            ("1234-5670", Some("12345670")),
-            ("00000000", None),
-            ("12345671", None),
-        ] {
-            assert_eq!(gtin(raw).as_deref(), expected);
-        }
-        assert_eq!(
-            store_number("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbb00123", 'b'),
-            Some(123)
-        );
     }
 }

@@ -1,17 +1,194 @@
-//! Match files to music records from their tags and track lists.
-mod evidence;
-mod model;
-mod versions;
-pub use model::*;
-
-mod release;
-
-mod storefront;
-
-mod edition;
-
-mod listed;
-
-mod song_version;
-
+//! Match a folder of songs against supplied catalog records.
+//!
+//! All evidence belongs to the caller. The rules never open a file or contact a service.
 mod acoustic;
+mod edition;
+mod evidence;
+mod listed;
+mod model;
+mod release;
+mod song_version;
+mod storefront;
+mod versions;
+
+pub use model::*;
+use std::collections::{BTreeSet, HashMap};
+use uuid::Uuid;
+
+const RULES_VERSION: u32 = 1;
+
+/// Compare one album at a time. Songs in the decision follow the order of the files.
+/// A record ID identifies a catalog entry even when no provider lists a MusicBrainz ID.
+#[must_use]
+pub fn match_folder(folder: &Folder, candidates: &[Candidate]) -> Decision {
+    let mut album = storefront::album(folder, candidates);
+    let group;
+    let record = match album.outcome {
+        Outcome::Match(id) => {
+            if let Some(record) = candidates.iter().find(|r| r.id == id) {
+                Some(record)
+            } else {
+                // Several barcode releases with identical lists can identify their group.
+                group = Candidate {
+                    id,
+                    is_group: true,
+                    title: evidence::album_name(folder).into(),
+                    editions: candidates
+                        .iter()
+                        .filter(|r| r.group == Some(id))
+                        .flat_map(|r| r.editions.iter().cloned())
+                        .collect(),
+                    ..Default::default()
+                };
+                Some(&group)
+            }
+        }
+        _ => None,
+    };
+    let edition = match record {
+        Some(record) => edition::choose(folder, record),
+        None => EditionChoice {
+            id: None,
+            fit: "unjudged",
+            fitting: 0,
+            tied: false,
+        },
+    };
+    if let (Some(record), Some(id)) = (record, edition.id)
+        && !record.is_group
+        && !folder.manual
+        && id != record.id
+        && matches!(edition.fit, "all" | "most")
+    {
+        album = Answer::matched(id, "better_edition");
+    }
+    let lists = record.map(|r| listed::Lists::new(folder, r));
+    let mut taken: HashMap<Uuid, Vec<&File>> = HashMap::new();
+    for file in &folder.files {
+        if let Some(current) = &file.current {
+            taken.entry(current.id).or_default().push(file)
+        }
+    }
+    let mut songs = Vec::with_capacity(folder.files.len());
+    for file in &folder.files {
+        let mut answer = if let (Some(record), Some(lists)) = (record, &lists) {
+            song(folder, file, record, &edition, lists, &taken)
+        } else if album.outcome == Outcome::Review {
+            Answer::review("album_review")
+        } else {
+            Answer::none("no_album")
+        };
+        if answer.outcome == Outcome::Nothing && !file.fingerprints.is_empty() {
+            answer = acoustic::choose(folder, record, file);
+        }
+        if let Outcome::Match(id) = answer.outcome {
+            if file.rejected.contains(&id) && !file.manual {
+                answer = Answer::review("refused_or_taken")
+            } else if file.current.as_ref().is_none_or(|r| r.id != id) {
+                taken.entry(id).or_default().push(file)
+            }
+        }
+        songs.push(answer);
+    }
+    Decision {
+        rules_version: RULES_VERSION,
+        album,
+        edition,
+        songs,
+    }
+}
+
+fn song(
+    folder: &Folder,
+    file: &File,
+    album: &Candidate,
+    edition: &EditionChoice,
+    lists: &listed::Lists<'_>,
+    taken: &HashMap<Uuid, Vec<&File>>,
+) -> Answer {
+    if let Some(record) = &file.current {
+        return listed::check(folder, file, record, album)
+            .unwrap_or_else(|| song_version::check(folder, album, edition, file, record));
+    }
+    if let Some(answer) = tagged(folder, file, album) {
+        return answer;
+    }
+    let answer = lists.song(folder, file, taken);
+    if let Outcome::Match(id) = answer.outcome
+        && let Some(record) = file.candidates.iter().find(|r| r.id == id)
+        && let Some(refusal) = listed::check(folder, file, record, album)
+    {
+        return refusal;
+    }
+    answer
+}
+
+/// A provider ID can refer to a merged recording. A padded number is only a clue.
+fn tagged(folder: &Folder, file: &File, album: &Candidate) -> Option<Answer> {
+    let mut ids = Ids::new();
+    if let Some(id) = file.ids.get("musicbrainz").filter(|v| evidence::issued(v)) {
+        ids.insert("musicbrainz".into(), id.clone());
+    } else {
+        for key in ["apple", "deezer"] {
+            if let Some(value) = file.ids.get(key) {
+                ids.insert(key.into(), value.clone());
+            }
+        }
+    }
+    if ids.is_empty() {
+        return None;
+    }
+    let agrees = |id: Uuid, known: &Ids, merged: &[String]| {
+        ids.iter().all(|(k, v)| {
+            known
+                .get(k)
+                .is_some_and(|other| v.eq_ignore_ascii_case(other))
+                || k == "musicbrainz"
+                    && (id.to_string().eq_ignore_ascii_case(v)
+                        || merged.iter().any(|old| v.eq_ignore_ascii_case(old)))
+        })
+    };
+    let records = file
+        .candidates
+        .iter()
+        .filter(|r| agrees(r.id, &r.ids, &r.merged));
+    let tracks = album
+        .editions
+        .iter()
+        .flat_map(|e| &e.songs)
+        .filter(|t| t.id.is_some_and(|id| agrees(id, &t.ids, &[])));
+    let choices: BTreeSet<_> = records
+        .clone()
+        .map(|r| r.id)
+        .chain(tracks.clone().filter_map(|t| t.id))
+        .collect();
+    if choices.len() != 1 {
+        return Some(Answer::review("binding_conflict"));
+    }
+    let listed;
+    let record = if let Some(r) = records.into_iter().next() {
+        r
+    } else {
+        let t = tracks.into_iter().next()?;
+        listed = Recording {
+            id: t.id?,
+            ids: t.ids.clone(),
+            title: t.title.clone(),
+            aliases: t.aliases.clone(),
+            duration_ms: t.duration_ms,
+            note: t.note.clone(),
+            ..Default::default()
+        };
+        &listed
+    };
+    if ids.contains_key("musicbrainz") {
+        if let Some(reason) = listed::check(folder, file, record, album) {
+            return Some(reason);
+        }
+    } else if ids.len() == 1
+        && let Err(reason) = storefront::store_song(file, record)
+    {
+        return Some(Answer::review(reason));
+    }
+    Some(Answer::matched(record.id, "identifier"))
+}
