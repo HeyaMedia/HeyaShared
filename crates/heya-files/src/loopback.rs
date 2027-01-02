@@ -22,7 +22,6 @@ use axum::{
 };
 use futures_util::StreamExt;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use rand_core::{OsRng, RngCore};
 use tokio::sync::{OnceCell, Semaphore};
 
 use super::{Error, Volume, outage, range};
@@ -155,15 +154,15 @@ async fn server() -> Result<&'static Server, Error> {
         .await
 }
 
-fn token() -> String {
+fn token() -> Result<String, Error> {
     let mut bytes = [0; 32];
-    OsRng.fill_bytes(&mut bytes);
-    hex::encode(bytes)
+    getrandom::fill(&mut bytes).map_err(std::io::Error::other)?;
+    Ok(hex::encode(bytes))
 }
 
 pub(super) async fn lease(volume: Volume, path: PathBuf, stamp: String) -> Result<Lease, Error> {
     let server = server().await?;
-    let token = token();
+    let token = token()?;
     // Keep the extension so FFmpeg can pick a demuxer without probing.
     let name = path.file_name().map_or_else(String::new, |name| {
         utf8_percent_encode(&name.to_string_lossy(), NAME).to_string()

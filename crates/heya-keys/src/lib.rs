@@ -13,7 +13,6 @@ use aes_gcm::{
 };
 use anyhow::{Context, Result, anyhow, ensure};
 use hmac::{Hmac, Mac};
-use rand_core::{OsRng, RngCore};
 use sha2::Sha256;
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -48,7 +47,7 @@ impl Keys {
     /// names the secret in errors.
     pub fn seal(&self, scope: &[u8], plain: &[u8], what: &str) -> Result<String> {
         let mut nonce = [0; 12];
-        OsRng.fill_bytes(&mut nonce);
+        getrandom::fill(&mut nonce).context("generate a nonce")?;
         let sealed = self
             .cipher
             .encrypt(
@@ -122,7 +121,7 @@ fn key(dir: &Path, file: &str) -> Result<Zeroizing<[u8; 32]>> {
         _ => {}
     }
     let mut key = Zeroizing::new([0; 32]);
-    OsRng.fill_bytes(&mut key[..]);
+    getrandom::fill(&mut key[..]).context("generate the key for saved passwords")?;
     let temp = dir.join(format!(".{file}.{}", Uuid::new_v4()));
     let written = write(&temp, &key[..]).and_then(|()| fs::hard_link(&temp, &path));
     let _ = fs::remove_file(&temp);
