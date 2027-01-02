@@ -285,7 +285,11 @@ fn fault(said: &str) -> &'static str {
 /// about the file, so that is an `Err`.
 pub async fn read(tools: &impl Tools, file: &File) -> Result<Value> {
     if file.size() < 16 {
-        return Ok(json!({"error":"empty_file"}));
+        let error = match file.size() {
+            0 => "empty_file",
+            _ => "invalid_media",
+        };
+        return Ok(json!({"error":error}));
     }
     let audio = file
         .target()
@@ -504,7 +508,8 @@ mod run_tests {
                 "incomplete_media",
             ),
             ("echo Invalid data found >&2; exit 1", 99, "invalid_media"),
-            (good, 9, "empty_file"),
+            (good, 0, "empty_file"),
+            (good, 9, "invalid_media"),
             ("echo '{\"streams\":[]}'", 99, "no_media_stream"),
         ] {
             assert_eq!(ask(script, bytes).await.unwrap()["error"], error);
