@@ -11,3 +11,5 @@ mod storefront;
 mod edition;
 
 mod listed;
+
+mod song_version;
