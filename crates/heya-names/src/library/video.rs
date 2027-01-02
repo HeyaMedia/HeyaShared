@@ -89,10 +89,18 @@ pub(super) fn clean(raw: &str) -> String {
         .join(" ")
 }
 
+/// A name with `_` in place of spaces.
+pub(super) fn spaced(file: &str) -> std::borrow::Cow<'_, str> {
+    match file.contains(' ') {
+        true => file.into(),
+        false => file.replace('_', " ").into(),
+    }
+}
+
 pub fn movie(path: &Path) -> Option<Entry> {
     static PART: LazyLock<Regex> =
         LazyLock::new(|| pattern(r"(?i)(?:^|[ ._-])(?:cd|disc|disk|part)[ ._-]*([0-9]{1,2})$"));
-    let file = stem(path);
+    let file = &spaced(stem(path));
     let (base, year) = dated(file);
     let (parent, folder_year) = dated(name(path.parent()?));
     let use_folder = super::generic(base) && !super::generic(parent);
@@ -137,6 +145,10 @@ pub fn edition(path: &Path) -> Option<String> {
     crate::editions::library(&tail)
 }
 
+// A title that seems to name one season of a series.
+static LATER_HINT: LazyLock<Regex> =
+    LazyLock::new(|| pattern(r"(?i)\bs[0-9]{1,2}\b|\bseason\b|\b[0-9]+(?:st|nd|rd|th)\b"));
+
 fn numbers(text: &str) -> Option<Vec<i32>> {
     let found = crate::scan::NumberList::Library.expand(text)?;
     Some(found.into_iter().map(i32::from).collect())
@@ -144,12 +156,36 @@ fn numbers(text: &str) -> Option<Vec<i32>> {
 
 static ALSO_ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| pattern(r"^ - ([0-9]{3,4})\b"));
 
+// `27-S01E28` names the season again. The list ends where another one begins.
+fn within(list: &str, season: u16) -> String {
+    static AGAIN: LazyLock<Regex> =
+        LazyLock::new(|| pattern(r"(?i)[ ._-]s([0-9]{1,4})e|-([0-9]{1,2})x"));
+    let mut out = String::new();
+    let mut from = 0;
+    for c in AGAIN.captures_iter(list) {
+        let (Some(all), Some(named)) = (c.get(0), c.get(1).or_else(|| c.get(2))) else {
+            break;
+        };
+        out.push_str(&list[from..all.start()]);
+        if episode_number(named.as_str()) != Some(season) {
+            return out;
+        }
+        out.push_str(if all.as_str().starts_with('-') {
+            "-e"
+        } else {
+            "e"
+        });
+        from = all.end();
+    }
+    out + &list[from..]
+}
+
 // Read the season and episode numbers of an SxxEyy or NxNN token.
 fn seasoned(c: &Captures<'_>, file: &str, anime: bool, entry: &mut Entry) -> Option<usize> {
     let token = c.get(0)?;
     let season = c.get(1).or_else(|| c.get(2))?.as_str();
     entry.season = Some(i32::from(episode_number(season)?));
-    entry.episodes = numbers(&c[3])?;
+    entry.episodes = numbers(&within(&c[3], episode_number(season)?))?;
     if anime {
         entry.absolute = ALSO_ABSOLUTE
             .captures(&file[token.end()..])
@@ -242,7 +278,7 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
     const TAIL: &str = r"(?: - (?P<title>[^0-9].*)| (?:[0-9]{3,4}p|web|webrip|bluray|bdrip|hdtv|dvdrip|remux|x26[45]|h26[45]|hevc|aac|flac|10bit|8bit|multi|proper|repack)\b.*)?$";
     static VERSIONED: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
-            r"(?i)(?:^|[ ._-])(?:s([0-9]{1,3}|(?:19|20)[0-9]{2})[ ._-]*e|([0-9]{1,2})x)([0-9]{1,4}(?:(?:-[ex]?|[ex])[0-9]{1,4})*)(?:v[0-9]{1,2})?\b",
+            r"(?i)(?:^|[ ._-])(?:s([0-9]{1,3}|(?:19|20)[0-9]{2})[ ._-]*e|([0-9]{1,2})x)([0-9]{1,4}(?:(?:[ ._-]s[0-9]{1,4}e|-(?:[0-9]{1,2}x|[ex])?|[ex])[0-9]{1,4})*)(?:v[0-9]{1,2})?\b",
         )
     });
     static TOKEN: LazyLock<Regex> =
@@ -281,8 +317,6 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
             r"(?i)^(?:ova|oad|ona|special|ncop|nced|trailer|teaser|preview|sample|extra|recap)$",
         )
     });
-    static SEASON_HINT: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"(?i)\bs[0-9]{1,2}\b|\bseason\b|\b[0-9]+(?:st|nd|rd|th)\b"));
     static DASHED_END: LazyLock<Regex> = LazyLock::new(|| pattern(r" -(?: [0-9]+)?$"));
 
     let mut file = GROUP.replace(stem(path), "").into_owned();
@@ -360,7 +394,7 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
         || special(series)
         || special(&tags)
         || EXTRA_TITLE.is_match(title)
-        || SEASON_HINT.is_match(series)
+        || LATER_HINT.is_match(series)
         || DASHED_END.is_match(series)
     {
         return None;
@@ -396,11 +430,12 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
             }
             entry.season = Some(season);
             entry.episodes = vec![number];
+            entry.from_start = anime && season > 1;
         }
         // In a later season of an anime, a trailing number can count from the
         // start of the season or of the series.
         None | Some(1) if anime => {
-            if show.is_some_and(|show| SEASON_HINT.is_match(show)) {
+            if show.is_some_and(|show| LATER_HINT.is_match(show)) {
                 return None;
             }
             entry.absolute = Some(number);
@@ -410,14 +445,155 @@ fn loose(path: &Path, anime: bool, entry: &mut Entry) -> Option<String> {
     Some(series.to_owned())
 }
 
-pub fn episode(path: &Path, anime: bool) -> Option<(Entry, String, Option<i32>)> {
-    static SEASON: LazyLock<Regex> = LazyLock::new(|| {
+/// An episode by the name and the folder of its file. The rules of a library
+/// come first. What they do not know is read as the name of a release. `open`
+/// also takes a number whose start is not clear, see [`Entry::from_start`].
+pub fn episode(path: &Path, anime: bool, open: bool) -> Option<(Entry, String, Option<i32>)> {
+    let (mut entry, raw, marked) = filed(path, anime)
+        .or_else(|| released(path, anime, open).map(|(e, raw)| (e, raw, false)))?;
+    let (series, year) = dated(&raw);
+    let file_title = clean(series);
+    entry.title = file_title.clone();
+    entry.year = year;
+    if let Some(folder) = super::series_folder(path) {
+        let (prefix, folder_year) = dated(folder);
+        let folder_title = clean(prefix);
+        // A folder of a later season carries that season's name and year.
+        let later = marked && later_season(&folder_title).is_some();
+        if !later
+            && (folder_year.is_some()
+                || super::generic(&entry.title)
+                || super::equal_title(&entry.title, &folder_title))
+        {
+            entry.title = folder_title;
+            entry.year = folder_year.or(entry.year);
+        }
+    }
+    Some((entry, file_title, year))
+}
+
+/// The number that stands right behind `first` and ends a range. Both have to
+/// be written alike, so that `03-2019` is none.
+fn range_end(first: &str, last: Option<regex::Match<'_>>) -> Option<i32> {
+    let last = last?.as_str();
+    let (from, to) = (episode_number(first)?, episode_number(last)?);
+    (last.len() == first.len() && (from + 1..=from.saturating_add(100)).contains(&to))
+        .then(|| i32::from(to))
+}
+
+/// What the name of a release says about a file whose name follows none of the
+/// rules in [`filed`]. Returns the part that holds the title as well.
+fn released(path: &Path, anime: bool, open: bool) -> Option<(Entry, String)> {
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
-            r"(?i)(?:^|[ ._-])(?:s([0-9]{1,3}|(?:19|20)[0-9]{2})[ ._-]*e|([0-9]{1,2})x)([0-9]{1,4}(?:(?:-[ex]?|[ex])[0-9]{1,4})*)\b",
+            r"(?i)s[0-9]{1,4}[ ._-]{0,3}ep?[ ._]?[0-9]|(?:^|[ ._-])[0-9]{1,2}x[0-9]|season[ ._][0-9]{1,2}[ ._-]+ep",
         )
     });
-    static ABSOLUTE: LazyLock<Regex> =
-        LazyLock::new(|| pattern(r"(?i)^(.+?)\s+-\s+([0-9]{1,4})(?:v[0-9]+)?\b"));
+    // A letter, a dash or a bracket makes a number that of an episode.
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)(?:(?P<letter>(?:^|[ ._\[(-])(?:e|ep|episode)[ ._]*)|[ ._]-[ ._]*|\[)(?P<number>[0-9]{1,4})(?:v[0-9]{1,2})?(?:[ ._\])~-]|$)",
+        )
+    });
+    let file = stem(path);
+    let kind = match anime {
+        true => crate::Kind::Anime,
+        false => crate::Kind::Series,
+    };
+    let read = crate::read(file, kind);
+    if read.piece.is_some() || read.aired.is_some() || read.seasons.len() > 1 {
+        return None;
+    }
+    let raw = match read.year {
+        Some(year) => format!("{} ({year})", read.title),
+        None => read.title.clone(),
+    };
+    let folder = path.parent().and_then(season_folder);
+    let mut entry = Entry {
+        ids: path_ids(path),
+        ..Default::default()
+    };
+    let all = |numbers: &[u16]| numbers.iter().map(|n| i32::from(*n)).collect::<Vec<_>>();
+    if let [season] = read.seasons[..] {
+        let season = i32::from(season);
+        let named = NAMED.is_match(file);
+        if read.episodes.is_empty()
+            || read.episodes.len() > 100
+            || !named && (folder.is_some_and(|n| n != season) || special(file))
+        {
+            return None;
+        }
+        // `Title (Season 2) - 29` can count from the start as well.
+        entry.from_start = anime && season > 1 && !named;
+        if entry.from_start && !open {
+            return None;
+        }
+        entry.season = Some(season);
+        entry.episodes = all(&read.episodes);
+        return Some((entry, raw));
+    }
+    let number = *read.absolute.first()?;
+    let show = super::series_folder(path).map(|folder| dated(folder).0);
+    if number == 0
+        || read.absolute.len() > 100
+        || matches!(number, 264 | 265 | 266 | 480 | 576 | 720 | 1080 | 2160)
+        || (1900..2100).contains(&number)
+        || special(file)
+        || LATER_HINT.is_match(&read.title)
+    {
+        return None;
+    }
+    let marks = MARK
+        .captures_iter(file)
+        .filter(|c| episode_number(&c["number"]) == Some(number));
+    let (mut marked, mut letter) = (false, false);
+    for mark in marks {
+        marked = true;
+        letter |= mark.name("letter").is_some();
+    }
+    // A number behind a space alone can belong to the title: `Ben 10`.
+    let whole = format!("{} {number}", read.title);
+    if !marked
+        && !show.is_some_and(|show| {
+            super::equal_title(show, &read.title) && !super::equal_title(show, &whole)
+        })
+    {
+        return None;
+    }
+    match folder {
+        Some(season) if !anime || letter || season != 1 => {
+            let unclear = anime && season > 1;
+            if !letter && (number > 99 && !anime || unclear && !open) {
+                return None;
+            }
+            entry.season = Some(season);
+            entry.episodes = all(&read.absolute);
+            entry.from_start = unclear;
+        }
+        None if !anime && !open => return None,
+        _ => {
+            if show.is_some_and(|show| LATER_HINT.is_match(show)) {
+                return None;
+            }
+            entry.absolute = Some(i32::from(number));
+            entry.absolute_end = read.absolute[1..].last().map(|n| i32::from(*n));
+        }
+    }
+    Some((entry, raw))
+}
+
+/// By the rules for the names in a library. Returns the part that holds the
+/// title, and whether the season came from a mark such as `Title S2 - 05`.
+fn filed(path: &Path, anime: bool) -> Option<(Entry, String, bool)> {
+    static SEASON: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(
+            r"(?i)(?:^|[ ._-])(?:s([0-9]{1,3}|(?:19|20)[0-9]{2})[ ._-]*e|([0-9]{1,2})x)([0-9]{1,4}(?:(?:[ ._-]s[0-9]{1,4}e|-(?:[0-9]{1,2}x|[ex])?|[ex])[0-9]{1,4})*)\b",
+        )
+    });
+    // `Title - 03-04` holds both.
+    static ABSOLUTE: LazyLock<Regex> = LazyLock::new(|| {
+        pattern(r"(?i)^(.+?)\s+-\s+([0-9]{1,4})(?:v[0-9]+)?(?:-([0-9]{1,4})(?:v[0-9]+)?)?\b")
+    });
     let file = stem(path);
     let mut entry = Entry {
         ids: path_ids(path),
@@ -442,30 +618,18 @@ pub fn episode(path: &Path, anime: bool) -> Option<(Entry, String, Option<i32>)>
         let series = c.get(1)?.as_str();
         let number = i32::from(episode_number(&c[2])?);
         let raw = anime_dash(path, series, number, &mut entry)?;
+        if let Some(end) = range_end(&c[2], c.get(3)) {
+            match entry.absolute {
+                Some(_) => entry.absolute_end = Some(end),
+                None => entry.episodes = (number..=end).collect(),
+            }
+        }
         marked = entry.season.is_some_and(|season| season > 0);
         raw.to_owned()
     } else {
         loose(path, anime, &mut entry)?
     };
-    let (series, year) = dated(&raw);
-    let file_title = clean(series);
-    entry.title = file_title.clone();
-    entry.year = year;
-    if let Some(folder) = super::series_folder(path) {
-        let (prefix, folder_year) = dated(folder);
-        let folder_title = clean(prefix);
-        // A folder of a later season carries that season's name and year.
-        let later = marked && later_season(&folder_title).is_some();
-        if !later
-            && (folder_year.is_some()
-                || super::generic(&entry.title)
-                || super::equal_title(&entry.title, &folder_title))
-        {
-            entry.title = folder_title;
-            entry.year = folder_year.or(entry.year);
-        }
-    }
-    Some((entry, file_title, year))
+    Some((entry, raw, marked))
 }
 
 #[cfg(test)]
@@ -493,7 +657,7 @@ mod tests {
                 Some(24),
             ),
         ] {
-            let (e, _, _) = episode(Path::new(file), true).unwrap();
+            let (e, _, _) = episode(Path::new(file), true, false).unwrap();
             assert_eq!(
                 (e.season, e.episodes, e.absolute),
                 (season, episodes, absolute),
@@ -505,14 +669,14 @@ mod tests {
             "Show.S01E01-E9000.mkv",
             "Show.1920x1080.mkv",
         ] {
-            assert!(episode(Path::new(file), false).is_none());
+            assert!(episode(Path::new(file), false, true).is_none());
         }
     }
 
     #[test]
     fn files_and_releases_agree_on_episode_tokens() {
         for name in ["Quay.S02E08-E09.mkv", "Quay.2x08-09.mkv"] {
-            let file = episode(Path::new(name), false).unwrap().0;
+            let file = episode(Path::new(name), false, false).unwrap().0;
             let release = crate::read(name, crate::Kind::Series);
             assert_eq!(file.season, Some(2));
             assert_eq!(release.seasons, [2]);
@@ -520,7 +684,7 @@ mod tests {
             assert_eq!(release.episodes, [8, 9]);
         }
         let name = "Silver Buoys - 0137v2.mkv";
-        let file = episode(Path::new(name), true).unwrap().0;
+        let file = episode(Path::new(name), true, false).unwrap().0;
         let release = crate::read(name, crate::Kind::Anime);
         assert_eq!(file.absolute, Some(137));
         assert_eq!(release.absolute, [137]);
@@ -530,7 +694,7 @@ mod tests {
     #[test]
     fn a_library_keeps_the_extra_absolute_number_for_anime_placement() {
         let name = "86 Silver Buoys - S01E03 - 003.mkv";
-        let file = episode(Path::new(name), true).unwrap().0;
+        let file = episode(Path::new(name), true, false).unwrap().0;
         let release = crate::read(name, crate::Kind::Anime);
         assert_eq!(file.episodes, [3]);
         assert_eq!(release.episodes, [3]);

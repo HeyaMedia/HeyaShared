@@ -282,6 +282,7 @@ pub fn languages_beside(name: &str, kind: Kind, title: &str) -> Vec<Language> {
 
 fn one(name: &str, kind: Kind) -> Release {
     static FRONT: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\s*\[([^\]]{1,40})\][ ._]*"));
+    static NUMBER: LazyLock<Regex> = LazyLock::new(|| pattern(r"^\[\d{1,3}(?:v\d)?\]"));
     let name = bare(name);
     let mut release = Release {
         version: 1,
@@ -296,6 +297,9 @@ fn one(name: &str, kind: Kind) -> Release {
     while start > 0
         && let Some(more) = FRONT.find(&name[start..])
         && start + more.end() < name.len()
+        // `[Quay][Title][02]`: the title, and not a second group.
+        && !NUMBER.is_match(&name[start..])
+        && !NUMBER.is_match(&name[start + more.end()..])
     {
         start += more.end();
     }

@@ -60,6 +60,16 @@ fn seasoned(flat: &str) -> Option<Found> {
         let episodes = found["episode"].to_ascii_lowercase();
         // `E01-S01E02` names the season again.
         static AGAIN: LazyLock<Regex> = LazyLock::new(|| pattern(r"s\d{1,4}e|([ -])\d{1,2}x"));
+        // `E34-E35-S05E06`: what another season adds is left out.
+        static OTHER: LazyLock<Regex> = LazyLock::new(|| pattern(r" ?[-&+]? ?s(\d{1,4})e"));
+        let other = OTHER
+            .captures_iter(&episodes)
+            .find(|c| numbers(&c[1]) != numbers(&found["season"]))
+            .and_then(|c| c.get(0));
+        let episodes = match other {
+            Some(other) => episodes[..other.start()].to_owned(),
+            None => episodes,
+        };
         // `S04E03 - 039` adds the number that counts from the start, and
         // `S04E03-E05 - 039-041` does so for several.
         static BOTH: LazyLock<Regex> =
@@ -68,6 +78,9 @@ fn seasoned(flat: &str) -> Option<Found> {
             Some(both) => numbers(&both[1]),
             None => numbers(&AGAIN.replace_all(&episodes, "${1}e")),
         };
+        // `E21 E2` is one episode, as no file goes back.
+        let forward = episodes.windows(2).position(|w| w[1] < w[0]);
+        let episodes = episodes[..forward.map_or(episodes.len(), |at| at + 1)].to_vec();
         let half = match episodes == [0] {
             true => Some(Piece::Special),
             false => found.name("half").map(|_| Piece::HalfEpisode),

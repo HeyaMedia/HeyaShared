@@ -80,6 +80,13 @@ pub struct Entry {
     pub season: Option<i32>,
     pub episodes: Vec<i32>,
     pub absolute: Option<i32>,
+    /// The last one of a range, as in `Title - 03-04`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub absolute_end: Option<i32>,
+    /// The season stands apart from the number, which can also count from the
+    /// start of the series. Who knows the episodes has to decide.
+    #[serde(skip)]
+    pub from_start: bool,
     pub episode_title: Option<String>,
     /// The air date of an episode that the name gives no number for.
     pub aired: Option<chrono::NaiveDate>,
@@ -92,6 +99,19 @@ pub struct Entry {
     pub local: Option<Local>,
     pub season_local: Option<Local>,
     pub episode_local: Option<Local>,
+}
+
+impl Entry {
+    /// The numbers of its episodes. Without a season they count from the start
+    /// of the series.
+    pub fn numbers(&self) -> Vec<i32> {
+        match self.absolute {
+            Some(first) if self.episodes.is_empty() => {
+                (first..=self.absolute_end.unwrap_or(first)).collect()
+            }
+            _ => self.episodes.clone(),
+        }
+    }
 }
 
 /// What a verified NFO says about a title, beyond its identity.
@@ -300,12 +320,19 @@ pub fn equal_title(left: &str, right: &str) -> bool {
     !left.is_empty() && left == title_key(right)
 }
 
+/// Where the name and the folder of a file put it in its series. Unlike
+/// [`identify`] it also returns numbers whose start is not clear: those with
+/// [`Entry::from_start`], and those of a TV series without any season.
+pub fn episode(path: &str, anime: bool) -> Option<Entry> {
+    Some(video::episode(Path::new(path), anime, true)?.0)
+}
+
 /// An anime file whose name gives only an absolute number, with no season in
 /// the name or the folder. Only a published order shows where it belongs.
 pub fn absolute_only(path: &str) -> bool {
     let path = Path::new(path);
     path.parent().and_then(video::season_folder).is_none()
-        && video::episode(path, true)
+        && video::episode(path, true, false)
             .is_some_and(|(entry, ..)| entry.season.is_none() && entry.absolute.is_some())
 }
 
@@ -368,6 +395,19 @@ fn confirmed_series_name(path: &Path, file: Option<&(String, Option<i32>)>, entr
     let (title, year) = dated(folder);
     year.is_some()
         && year == *file_year
+        && equal_title(title, file_title)
+        && equal_title(title, &entry.title)
+}
+
+/// A title such as `24` is no title by itself. The dated folder and the file
+/// have to agree on it, and the file can leave the year out.
+fn numeric_series(path: &Path, file: Option<&(String, Option<i32>)>, entry: &Entry) -> bool {
+    let (Some(folder), Some((file_title, file_year))) = (series_folder(path), file) else {
+        return false;
+    };
+    let (title, year) = dated(folder);
+    year.is_some()
+        && !dates_disagree(year, *file_year)
         && equal_title(title, file_title)
         && equal_title(title, &entry.title)
 }
@@ -510,7 +550,7 @@ fn apply_video(entry: &mut Entry, hints: &Hints) {
 }
 
 fn episodes_in_file(entry: &Entry) -> usize {
-    entry.episodes.len().max(entry.absolute.as_slice().len())
+    entry.numbers().len()
 }
 
 /// `shows` are the accepted files of the series, which can spell it otherwise
@@ -526,11 +566,7 @@ fn episode_hints(entry: &Entry, hints: &Hints, shows: &[&Hints]) -> Result<(), &
     {
         return Err(CONFLICT);
     }
-    let episodes = if entry.episodes.is_empty() {
-        entry.absolute.as_slice()
-    } else {
-        &entry.episodes
-    };
+    let episodes = entry.numbers();
     if hints.episodes.iter().any(|n| !episodes.contains(n))
         || (hints.episodes.len() > 1 && hints.episodes.len() != episodes.len())
     {
@@ -686,7 +722,7 @@ pub fn identify(
     let mut file_series = None;
     let mut entry = match kind {
         Kind::Movies => video::movie(path),
-        Kind::Anime | Kind::Tv => video::episode(path, kind == Kind::Anime)
+        Kind::Anime | Kind::Tv => video::episode(path, kind == Kind::Anime, false)
             .map(|(entry, title, year)| {
                 file_series = Some((title, year));
                 entry
@@ -728,7 +764,7 @@ pub fn identify(
                 }
                 review(allowed);
             }
-            let file_year = dated(stem(path)).1;
+            let file_year = dated(&video::spaced(stem(path))).1;
             let reliable_folder = folder.is_some_and(|folder| {
                 let (name, year) = dated(folder);
                 year.is_some() && (generic(stem(path)) || equal_title(name, &entry.title))
@@ -752,7 +788,7 @@ pub fn identify(
                     // places. Never override a year, kind or ID conflict.
                     if allowed == Err(WEAK)
                         && generic(&entry.title)
-                        && confirmed_series_name(path, file_series.as_ref(), entry)
+                        && numeric_series(path, file_series.as_ref(), entry)
                         && [&hints.title, &hints.original_title]
                             .into_iter()
                             .flatten()
@@ -889,7 +925,7 @@ pub fn identify(
     if entry.title.trim().is_empty()
         || (matches!(kind, Kind::Tv | Kind::Anime)
             && generic(&entry.title)
-            && !confirmed_series_name(path, file_series.as_ref(), entry))
+            && !numeric_series(path, file_series.as_ref(), entry))
     {
         return (None, issue.or(Some("unrecognized_name")));
     }
@@ -904,6 +940,9 @@ pub fn season_folder(path: &Path) -> bool {
             .file_name()
             .is_some_and(|name| name.eq_ignore_ascii_case("specials"))
 }
+
+#[cfg(test)]
+mod episode_tests;
 
 #[cfg(test)]
 mod tests {
