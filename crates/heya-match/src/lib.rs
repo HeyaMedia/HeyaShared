@@ -8,6 +8,7 @@ mod listed;
 mod model;
 mod reason;
 mod release;
+pub mod rules;
 mod song_version;
 mod storefront;
 mod versions;

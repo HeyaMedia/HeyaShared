@@ -7,7 +7,7 @@ pub fn issued(id: &str) -> bool {
     Uuid::parse_str(id.trim()).is_ok_and(|id| (1..=8).contains(&id.get_version_num()))
 }
 
-fn store_number(value: &str, letter: char) -> Option<u64> {
+pub fn store_number(value: &str, letter: char) -> Option<u64> {
     let value = value.trim().to_ascii_lowercase();
     let start = [8, 4, 4, 4]
         .map(|n| letter.to_string().repeat(n) + "-")
@@ -18,7 +18,7 @@ fn store_number(value: &str, letter: char) -> Option<u64> {
         .filter(|n| *n > 0)
 }
 
-fn gtin(tag: &str) -> Option<String> {
+pub fn gtin(tag: &str) -> Option<String> {
     let code: String = tag.chars().filter(|c| !matches!(c, ' ' | '-')).collect();
     if !matches!(code.len(), 8 | 12 | 13 | 14) || !code.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -291,7 +291,7 @@ fn after_episode(title: &str) -> Option<&str> {
 
 /// "ABC123 Artist - Title" reads "Title" when Artist is the album's artist.
 /// Labels sell releases under their catalog number.
-fn after_number<'a>(title: &'a str, artist: &str) -> Option<&'a str> {
+pub fn after_number<'a>(title: &'a str, artist: &str) -> Option<&'a str> {
     let title = title.trim();
     let rest = title.trim_start_matches(char::is_alphabetic);
     if rest.len() == title.len() {
@@ -359,8 +359,11 @@ pub fn unguested(title: &str) -> String {
 }
 
 pub fn barcode(files: &[File]) -> Option<String> {
-    let tags = files.iter().map(|f| &f.tags.barcode);
-    let mut codes: Vec<String> = tags.filter_map(|tag| gtin(tag)).collect();
+    unique_barcode(files.iter().map(|f| f.tags.barcode.as_str()))
+}
+/// The one valid barcode in a set of tags, ignoring leading zeros.
+pub fn unique_barcode<'a>(tags: impl Iterator<Item = &'a str>) -> Option<String> {
+    let mut codes: Vec<String> = tags.filter_map(gtin).collect();
     // One code is written with and without its leading zeros.
     codes.sort_by(|a, b| a.trim_start_matches('0').cmp(b.trim_start_matches('0')));
     codes.dedup_by(|a, b| a.trim_start_matches('0') == b.trim_start_matches('0'));
@@ -539,7 +542,7 @@ mod tag_cases {
     }
 }
 
-fn disc(folder: &str) -> bool {
+pub fn disc(folder: &str) -> bool {
     let name = folder.rsplit('/').next().unwrap_or(folder).to_lowercase();
     ["cd", "disc", "disk"].iter().any(|word| {
         name.strip_prefix(word).is_some_and(|number| {
@@ -588,6 +591,73 @@ mod tests {
             "0aXXXXXXXXX1",
         ] {
             assert_eq!(isrc(tag), None, "{tag}");
+        }
+    }
+}
+
+/// A caller that will check the track lists later can accept a provisional title match.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TitleEvidence {
+    /// Require at least one measured file or a track list.
+    Files { measured: bool },
+    /// Compare a search page before fetching its records, even if a record is pending.
+    Provisional,
+}
+
+/// One search result of the requested kind. An unpublished result can still make a title ambiguous.
+pub struct AlbumTitle<'a> {
+    pub title: &'a str,
+    pub year: Option<i32>,
+    pub artist: Option<&'a str>,
+    pub listed: bool,
+    pub pending: bool,
+}
+
+/// The index of the unique album with the requested title, year and credit.
+pub fn title_pick(
+    title: &str,
+    year: i32,
+    artist: &str,
+    hits: &[AlbumTitle<'_>],
+    evidence: TitleEvidence,
+) -> Option<usize> {
+    if matches!(evidence, TitleEvidence::Files { .. }) && hits.iter().any(|hit| hit.pending) {
+        return None;
+    }
+    for title in std::iter::once(title).chain(untagged(title)).map(album_key) {
+        if title.is_empty() {
+            continue;
+        }
+        let mut found = hits.iter().enumerate().filter(|(_, hit)| {
+            album_key(hit.title) == title
+                && hit.year == Some(year)
+                && hit.artist.is_some_and(|credit| credited(artist, credit))
+        });
+        if let Some((at, hit)) = found.next() {
+            return (found.next().is_none()
+                && (!matches!(evidence, TitleEvidence::Files { measured: false }) || hit.listed))
+                .then_some(at);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod provisional {
+    use super::*;
+    #[test]
+    fn a_lookup_can_identify_a_title_before_its_tracks_arrive() {
+        for (pending, listed) in [(true, true), (false, false)] {
+            let hits = [AlbumTitle {
+                title: "Fog Brick",
+                year: Some(2042),
+                artist: Some("Tilo Amber"),
+                listed,
+                pending,
+            }];
+            let pick = |mode| title_pick("Fog Brick", 2042, "Tilo Amber", &hits, mode);
+            assert_eq!(pick(TitleEvidence::Provisional), Some(0));
+            assert_eq!(pick(TitleEvidence::Files { measured: false }), None);
         }
     }
 }

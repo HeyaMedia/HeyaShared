@@ -306,23 +306,31 @@ fn by_id(folder: &Folder, ids: &Ids, candidates: &[Candidate]) -> Answer {
 
 fn by_title<'a>(folder: &Folder, candidates: &'a [Candidate]) -> Option<&'a Candidate> {
     let year = folder.year?;
-    let artist = album_artist(folder);
-    let query = album_name(folder);
-    for title in std::iter::once(query).chain(untagged(query)).map(album_key) {
-        if title.is_empty() {
-            continue;
-        }
-        let mut found = candidates.iter().filter(|hit| {
-            hit.is_group
-                && album_key(&hit.title) == title
-                && hit.year == Some(year)
-                && credited(artist, &hit.artists.join(" & "))
-        });
-        if let Some(first) = found.next() {
-            return found.next().is_none().then_some(first);
-        }
-    }
-    None
+    let groups: Vec<_> = candidates.iter().filter(|r| r.is_group).collect();
+    let credits: Vec<_> = groups.iter().map(|r| r.artists.join(" & ")).collect();
+    let titles: Vec<_> = groups
+        .iter()
+        .zip(&credits)
+        .map(|(r, credit)| AlbumTitle {
+            title: &r.title,
+            year: r.year,
+            artist: Some(credit),
+            listed: r.editions.iter().any(|e| !e.songs.is_empty()),
+            pending: r.pending,
+        })
+        .collect();
+    let measured = folder
+        .files
+        .iter()
+        .any(|file| file.duration_ms.is_some_and(|ms| ms > 0));
+    let index = title_pick(
+        album_name(folder),
+        year,
+        album_artist(folder),
+        &titles,
+        TitleEvidence::Files { measured },
+    )?;
+    Some(groups[index])
 }
 
 fn winner(fitting: &mut [(usize, Uuid)], count: usize) -> Option<Uuid> {
