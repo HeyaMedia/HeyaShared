@@ -16,7 +16,7 @@ fn latin(title: &str) -> bool {
 }
 
 /// Whether every title of a record names another remixer than the file's.
-fn another_remixer<'a>(
+pub fn another_remixer<'a>(
     file: &str,
     mut titles: impl Iterator<Item = &'a String>,
     album: &str,
@@ -41,7 +41,7 @@ fn letters_apart(a: &str, b: &str) -> usize {
 }
 
 /// Whether two titles can name one song. This errs towards yes.
-fn alike(local: &str, other: &str) -> bool {
+pub fn alike(local: &str, other: &str) -> bool {
     let (local, other) = (local.replace('&', " and "), other.replace('&', " and "));
     let (a, b) = (key(&local).0, key(&other).0);
     // A title of signs only says nothing.
@@ -73,6 +73,12 @@ fn alike(local: &str, other: &str) -> bool {
             && letters_apart(&a, &b) <= a.chars().count().min(b.chars().count()) / 8
 }
 
+pub fn lengths_differ(local: &str, other: &str, ms: Option<i64>, theirs: Option<i64>) -> bool {
+    ms.zip(theirs).is_some_and(|(a, b)| {
+        let exact = latin(local) && latin(other);
+        a > 0 && b > 0 && (!only_fit(a, b) || exact && a.abs_diff(b) > EXACT as u64)
+    })
+}
 pub(crate) fn check(
     folder: &Folder,
     file: &File,
@@ -117,13 +123,12 @@ pub(crate) fn check(
     }) {
         return None;
     }
-    let far = file
-        .duration_ms
-        .zip(record.duration_ms)
-        .is_some_and(|(a, b)| {
-            let exact = latin(&file.title) && latin(&record.title);
-            a > 0 && b > 0 && (!only_fit(a, b) || exact && a.abs_diff(b) > EXACT as u64)
-        });
+    let far = lengths_differ(
+        &file.title,
+        &record.title,
+        file.duration_ms,
+        record.duration_ms,
+    );
     let wanted = key(&file.title).0;
     let other = listed().any(|l| {
         l.id != Some(record.id)

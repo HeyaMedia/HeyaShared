@@ -70,7 +70,7 @@ fn letters(text: &str) -> String {
 
 /// The title to compare, and whether it named the original mix, which many
 /// stores leave out.
-pub(super) fn key(title: &str) -> (String, bool) {
+pub fn key(title: &str) -> (String, bool) {
     let mut text = unfeatured(title);
     let mut original = false;
     for mark in ["(original mix)", "- original mix"] {
@@ -81,7 +81,7 @@ pub(super) fn key(title: &str) -> (String, bool) {
 }
 
 /// The title of any version of the song.
-fn base(title: &str) -> String {
+pub fn base(title: &str) -> String {
     let text = unfeatured(title);
     let bare = text.split(" - ").next().unwrap_or(&text);
     let bare = letters(bare.split('(').next().unwrap_or_default());
@@ -105,12 +105,12 @@ fn versions(title: &str) -> BTreeSet<Word> {
 }
 
 #[derive(Default)]
-struct Song {
-    title: String,
-    album_title: String,
-    duration_ms: Option<i64>,
-    disc: Option<i32>,
-    number: Option<i32>,
+pub struct Song {
+    pub title: String,
+    pub album_title: String,
+    pub duration_ms: Option<i64>,
+    pub disc: Option<i32>,
+    pub number: Option<i32>,
 }
 impl Song {
     fn fits(&self, link: &Link, near: bool) -> bool {
@@ -136,7 +136,7 @@ impl Song {
 
     /// The version words of a title. One that the album's own title holds
     /// tells no versions apart.
-    fn versions(&self, title: &str) -> BTreeSet<Word> {
+    pub fn versions(&self, title: &str) -> BTreeSet<Word> {
         let album = versions(&self.album_title);
         let mut words = versions(title);
         words.retain(|word| !album.contains(word));
@@ -151,7 +151,7 @@ fn recordings<'a>(links: &[&'a Link]) -> impl Iterator<Item = (Uuid, &'a Link)> 
 }
 /// The one recording on the list with the song's title and length. A store's
 /// copies count only when MusicBrainz lists no such recording.
-fn titled(song: &Song, links: &[&Link]) -> Option<Uuid> {
+pub fn titled(song: &Song, links: &[&Link]) -> Option<Uuid> {
     titled_within(song, links, true)
         .or_else(|| titled_within(song, links, false))
         .or_else(|| unmeasured(song, links))
@@ -229,7 +229,7 @@ fn titled_within(song: &Song, links: &[&Link], near: bool) -> Option<Uuid> {
 
 /// The candidates of the lookup that the list holds, at the song's length.
 #[derive(Debug)]
-enum Offer {
+pub enum Offer {
     Nothing,
     /// The list holds no candidate.
     Unlisted,
@@ -241,17 +241,6 @@ enum Offer {
 }
 
 fn offered(song: &Song, candidates: &[Hit], links: &[&Link]) -> Offer {
-    match offered_within(song, candidates, links, true) {
-        // Several with other lengths say nothing about ours.
-        Offer::Nothing => match offered_within(song, candidates, links, false) {
-            Offer::Several(_) => Offer::Nothing,
-            offer => offer,
-        },
-        offer => offer,
-    }
-}
-
-fn offered_within(song: &Song, candidates: &[Hit], links: &[&Link], near: bool) -> Offer {
     let is = |hit: &Hit, id: Uuid, link: &Link| {
         hit.id == id
             || hit.ids.iter().any(|(key, value)| {
@@ -259,13 +248,43 @@ fn offered_within(song: &Song, candidates: &[Hit], links: &[&Link], near: bool) 
                     && link.ids.get(key) == Some(value)
             })
     };
+    offered_by(song, links, |_, id, link| {
+        candidates.iter().any(|hit| is(hit, id, link))
+    })
+}
+
+/// The caller resolves the provider IDs attached to each track.
+pub fn offered_by(
+    song: &Song,
+    links: &[&Link],
+    offered: impl Fn(usize, Uuid, &Link) -> bool,
+) -> Offer {
+    match offered_within(song, links, &offered, true) {
+        // Several with other lengths say nothing about ours.
+        Offer::Nothing => match offered_within(song, links, &offered, false) {
+            Offer::Several(_) => Offer::Nothing,
+            offer => offer,
+        },
+        offer => offer,
+    }
+}
+
+fn offered_within(
+    song: &Song,
+    links: &[&Link],
+    offered: &impl Fn(usize, Uuid, &Link) -> bool,
+    near: bool,
+) -> Offer {
     let mut on = BTreeSet::new();
     let mut fitting = BTreeSet::new();
     let mut short = BTreeSet::new();
     let mut unsaid = BTreeSet::new();
     let ours = song.versions(&song.title);
-    for (id, link) in recordings(links) {
-        if candidates.iter().any(|hit| is(hit, id, link)) {
+    for (index, &link) in links.iter().enumerate() {
+        let Some(id) = link.id.filter(|id| !id.is_nil()) else {
+            continue;
+        };
+        if offered(index, id, link) {
             on.insert(id);
             let theirs = song.versions(&link.title);
             let agreed = if song.names_agree(&link.title) {
@@ -339,12 +358,34 @@ fn bracketed(text: &str) -> String {
         .join(" ")
 }
 
-struct Version {
-    id: Uuid,
-    note: String,
+/// Reject a note that would change the version indicated by the offer.
+pub fn accepts(
+    song: &Song,
+    note: &str,
+    offer: &Offer,
+    placed: bool,
+    elsewhere: bool,
+    count: usize,
+) -> bool {
+    let ours = song.versions(&song.title);
+    let said = song.versions(note);
+    if placed {
+        return only_edit_differs(&ours, &said) || said.is_subset(&ours);
+    }
+    if matches!(offer, Offer::Noted(_)) {
+        return compared(&ours, &said) == Agreement::Same;
+    }
+    (count == 1 && !elsewhere)
+        || said
+            .difference(&ours)
+            .all(|word| word.rule() == Rule::Prefer || word.rule() == Rule::Cut && count == 1)
+}
+pub struct Version {
+    pub id: Uuid,
+    pub note: String,
 }
 
-fn chosen(
+pub fn chosen(
     found: &[Version],
     explicit: Option<bool>,
     editions: &[Vec<&Link>],
@@ -405,7 +446,7 @@ fn chosen(
     }
 }
 
-fn contradicts(ids: &Claims, id: Uuid, links: &[&Link]) -> bool {
+pub fn contradicts(ids: &Claims, id: Uuid, links: &[&Link]) -> bool {
     let Some(code) = ids.get("isrc") else {
         return false;
     };
@@ -422,7 +463,7 @@ fn contradicts(ids: &Claims, id: Uuid, links: &[&Link]) -> bool {
         })
 }
 
-fn own_place(song: &Song, editions: &[Vec<&Link>]) -> Option<Uuid> {
+pub fn own_place(song: &Song, editions: &[Vec<&Link>]) -> Option<Uuid> {
     let number = song.number?;
     let ours = song.duration_ms.filter(|ms| *ms > 0)?;
     let found: BTreeSet<Uuid> = editions
@@ -456,6 +497,13 @@ fn borne_out(folder: &Folder, links: &[&Link], editions: &[Vec<&Link>]) -> bool 
         .iter()
         .map(|file| (&file.title, file.current.as_ref().map(|r| r.id)))
         .collect();
+    supported(&songs, links, editions)
+}
+pub fn supported(
+    songs: &[(&String, Option<Uuid>)],
+    links: &[&Link],
+    editions: &[Vec<&Link>],
+) -> bool {
     let titles: BTreeSet<String> = recordings(links).map(|(_, l)| base(&l.title)).collect();
     let held: BTreeSet<Uuid> = recordings(links).map(|(id, _)| id).collect();
     let agree = songs
@@ -481,7 +529,7 @@ fn borne_out(folder: &Folder, links: &[&Link], editions: &[Vec<&Link>]) -> bool 
     })
 }
 
-fn alone(file: &File) -> Option<Uuid> {
+pub fn alone(file: &File) -> Option<Uuid> {
     let artist = file.artists.join(" & ");
     let ours = file.duration_ms.filter(|ms| *ms > 0)?;
     let wanted = key(&file.title);
@@ -501,15 +549,39 @@ fn alone(file: &File) -> Option<Uuid> {
     }
     fitting.pop_first().filter(|id| !file.rejected.contains(id))
 }
+
+/// Gather clean and explicit markings across alternate copies of a file.
+#[derive(Default)]
+pub struct Advisory {
+    explicit: bool,
+    clean: bool,
+}
+impl Advisory {
+    pub fn title(&mut self, text: &str) {
+        let (explicit, clean) = advised(&bracketed(text));
+        self.explicit |= explicit;
+        self.clean |= clean;
+    }
+    pub fn tag(&mut self, value: &str, itunes: bool) {
+        let (explicit, clean) = advised(value);
+        self.explicit |= explicit || itunes && matches!(value.trim(), "1" | "4");
+        self.clean |= clean || itunes && value.trim() == "2";
+    }
+    pub fn result(self) -> Option<bool> {
+        (self.explicit != self.clean).then_some(self.explicit)
+    }
+}
 fn advisory(file: &File) -> Option<bool> {
-    let title = advised(&bracketed(&file.title));
-    let stem = advised(&bracketed(&file.stem));
-    let explicit = title.0 || stem.0 || file.explicit == Some(true);
-    let clean = title.1 || stem.1 || file.explicit == Some(false);
-    (explicit != clean).then_some(explicit)
+    let mut rating = Advisory {
+        explicit: file.explicit == Some(true),
+        clean: file.explicit == Some(false),
+    };
+    rating.title(&file.title);
+    rating.title(&file.stem);
+    rating.result()
 }
 
-pub(super) fn agreement(songs: &[(String, i64)], list: &[&Link]) -> (usize, usize, isize) {
+pub fn agreement(songs: &[(String, i64)], list: &[&Link]) -> (usize, usize, isize) {
     let mut listed: HashMap<String, Vec<i64>> = HashMap::new();
     let mut tracks = 0;
     for (_, link) in recordings(list) {
@@ -641,26 +713,8 @@ impl<'a> Lists<'a> {
             let Some(read) = version(file, links, id) else {
                 return Answer::review(reason::UNREAD);
             };
-            // A note that the file does not share, such as "clean", is read by
-            // the advisory rule; "live" or "instrumental" rules it out. The only
-            // entry on the album's own list is ours, whatever its note.
-            let ours = song.versions(&song.title);
-            let said = song.versions(&read.note);
-            if placed {
-                // The record's note can name a version that the list leaves out.
-                if only_edit_differs(&ours, &said) || said.is_subset(&ours) {
-                    found.push(read);
-                }
-            } else if matches!(offer, Offer::Noted(_)) {
-                if compared(&ours, &said) == Agreement::Same {
-                    found.push(read);
-                }
-            } else if (ids.len() == 1 && !elsewhere)
-                || said.difference(&ours).all(|word| {
-                    word.rule() == Rule::Prefer || word.rule() == Rule::Cut && ids.len() == 1
-                })
-            {
-                found.push(read);
+            if accepts(&song, &read.note, &offer, placed, elsewhere, ids.len()) {
+                found.push(read)
             }
         }
         let choice = match offer {
@@ -722,7 +776,7 @@ fn version(file: &File, links: &[&Link], id: Uuid) -> Option<Version> {
     })
 }
 
-mod tagged;
+pub mod tagged;
 pub(super) use tagged::check;
 #[cfg(test)]
 mod tests {

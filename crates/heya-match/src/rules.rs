@@ -21,3 +21,12 @@ pub use crate::storefront::{
 pub use crate::versions::{
     Agreement, Rule, SAME_CUT_MS, SAME_ENTRY_MS, Word, agreement, same_cut, words,
 };
+
+/// Rules for comparing files with lists of recordings.
+pub mod listed {
+    pub use crate::listed::tagged::{alike, another_remixer, lengths_differ};
+    pub use crate::listed::{
+        Advisory, Offer, Song, Version, accepts, agreement, alone, base, chosen, contradicts, key,
+        offered_by, own_place, supported, titled,
+    };
+}
