@@ -205,10 +205,9 @@ static NOISE: LazyLock<Regex> = LazyLock::new(|| {
     )
 });
 
-/// Whether a movie file without a year can still name a film. An ID in the
-/// name identifies it. A title only goes to a lookup, which asks a person
-/// unless the runtime agrees. Cleans the title of release tags on success.
-fn yearless_movie(path: &Path, entry: &mut Entry) -> bool {
+/// Whether the name of a movie file says that it is a sample, a trailer or
+/// another extra.
+fn extra_name(path: &Path) -> bool {
     static JUNK: LazyLock<Regex> = LazyLock::new(|| {
         pattern(
             r"(?ix)
@@ -221,10 +220,42 @@ fn yearless_movie(path: &Path, entry: &mut Entry) -> bool {
         )
     });
     let file = stem(path);
-    let plain = video::clean(file);
-    if JUNK.is_match(&plain) || JUNK.is_match(file) {
+    JUNK.is_match(&video::clean(file)) || JUNK.is_match(file)
+}
+
+/// The film that the folder of a movie file names with a year or an ID, such as
+/// `The Glass Reef (1998)/Another Name.mkv`. [`identify`] leaves such a file
+/// out when its own name has no year and another title, because it can be a
+/// second video. A caller that knows the other files of the folder and their
+/// lengths can decide that it is the film. `None` for an extra by name.
+pub fn folder_film(path: &str) -> Option<Entry> {
+    let path = Path::new(path);
+    if extra_name(path) {
+        return None;
+    }
+    let folder = name(path.parent()?);
+    let (title, year) = dated(folder);
+    let title = video::clean(title);
+    let ids = video::path_ids(Path::new(folder));
+    if generic(&title) || (year.is_none() && ids.is_empty()) {
+        return None;
+    }
+    Some(Entry {
+        title,
+        year,
+        ids,
+        ..Entry::default()
+    })
+}
+
+/// Whether a movie file without a year can still name a film. An ID in the
+/// name identifies it. A title only goes to a lookup, which asks a person
+/// unless the runtime agrees. Cleans the title of release tags on success.
+fn yearless_movie(path: &Path, entry: &mut Entry) -> bool {
+    if extra_name(path) {
         return false;
     }
+    let plain = video::clean(stem(path));
     if !video::path_ids(Path::new(name(path))).is_empty() {
         return true;
     }
@@ -886,6 +917,29 @@ mod tests {
         let name = "Glass Reef (1998) 2005";
         assert_eq!(dated(name).1, Some(2005));
         assert_eq!(crate::read(name, crate::Kind::Film).year, Some(1998));
+    }
+
+    #[test]
+    fn a_dated_folder_names_the_film_of_a_file_with_another_name() {
+        let path = "The Glass Reef (1998)/Glasrevet.mkv";
+        let (entry, issue) = identify(Kind::Movies, path, &Sidecars::new(), None, None);
+        assert!(entry.is_none());
+        assert_eq!(issue, Some("unrecognized_name"));
+        let film = folder_film(path).unwrap();
+        assert_eq!(
+            (film.title.as_str(), film.year),
+            ("The Glass Reef", Some(1998))
+        );
+        for path in [
+            "The Glass Reef (1998)/Glasrevet-trailer.mkv",
+            "The Glass Reef (1998)/Making of Glasrevet.mkv",
+            "The Glass Reef (1998)/sample.mkv",
+            "The Glass Reef/Glasrevet.mkv",
+            "(1998)/Glasrevet.mkv",
+            "Glasrevet.mkv",
+        ] {
+            assert!(folder_film(path).is_none(), "{path}");
+        }
     }
 
     #[test]
