@@ -47,6 +47,18 @@ pub trait Tools: Sync {
         let _ = limit;
         async {}
     }
+
+    /// Run the inspection with a time limit. A caller that pauses children can
+    /// count only running time. `work` owns the wait and returns on the same
+    /// poll that reaps the child. Never keep its process ID after that poll.
+    fn supervise<F: Future + Send>(
+        &self,
+        _pid: Option<u32>,
+        budget: Duration,
+        work: F,
+    ) -> impl Future<Output = Result<F::Output, tokio::time::error::Elapsed>> + Send {
+        tokio::time::timeout(budget, work)
+    }
 }
 
 /// Start each program at once.
@@ -78,16 +90,15 @@ pub async fn output(
         .take()
         .context("missing inspector output")?
         .take(limit + 1);
-    tokio::time::timeout(unwatched(budget), async {
+    let inspect = tools.supervise(child.id(), unwatched(budget), async {
         let mut bytes = Vec::new();
         stdout.read_to_end(&mut bytes).await?;
         if bytes.len() as u64 > limit {
             return Ok(None);
         }
         Ok(child.wait().await?.success().then_some(bytes))
-    })
-    .await
-    .context("media inspection timed out")?
+    });
+    inspect.await.context("media inspection timed out")?
 }
 
 /// FFmpeg was told to stop, as a restart or shutdown does. Nothing is wrong
@@ -135,7 +146,7 @@ pub async fn output_or_reason(
         .take(limit + 1);
     let mut stderr = child.stderr.take().context("missing media log")?;
     let budget = unwatched(budget);
-    tokio::time::timeout(budget, async {
+    let inspect = tools.supervise(child.id(), budget, async {
         let mut bytes = Vec::new();
         let mut log = Vec::new();
         let output = async {
@@ -168,9 +179,10 @@ pub async fn output_or_reason(
             anyhow::bail!("media tool {status}: {}", lines.join(" | "));
         }
         Ok(bytes)
-    })
-    .await
-    .with_context(|| format!("media tool timed out after {} s", budget.as_secs()))?
+    });
+    inspect
+        .await
+        .with_context(|| format!("media tool timed out after {} s", budget.as_secs()))?
 }
 
 /// Decode a short sample of the first real video and audio streams. Cover
